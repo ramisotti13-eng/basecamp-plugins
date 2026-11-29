@@ -11,13 +11,10 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 APP = os.environ.get("BASECAMP_APP", os.path.expanduser("~/mountain-time-sync"))
-V4 = os.environ.get("BASECAMP_V4", os.path.expanduser("~/BaseCamp-Linux-4"))
-for path in (APP, V4):
-    if not os.path.isdir(path):
-        print("not found: %s (BASECAMP_APP / BASECAMP_V4)" % path)
-        sys.exit(0)
+if not os.path.isfile(os.path.join(APP, "core", "plugin_pages.py")):
+    print("skip: no BaseCamp 4.0.2 or later at %s (set BASECAMP_APP)" % APP)
+    sys.exit(0)
 sys.path.insert(0, APP)
-sys.path.insert(0, V4)
 os.environ["HOME"] = tempfile.mkdtemp(prefix="basecamp-hue-page-")
 os.environ["XDG_RUNTIME_DIR"] = tempfile.mkdtemp(prefix="basecamp-hue-page-run-")
 from core.plugin_pages import sanitize, control_keys  # noqa: E402
