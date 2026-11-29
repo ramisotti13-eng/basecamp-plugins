@@ -258,6 +258,7 @@ class Plugin:
                 "snip_delete":  "Delete",
                 "snip_empty":   "No snippets yet — click \"+ Add snippet\" to start.",
                 "snip_testing": "Switch to target window… typing in {sec}s",
+                "snip_delete_confirm": "Delete this snippet?",
             },
             "de": {
                 "snip_title":   "Snippets",
@@ -273,6 +274,7 @@ class Plugin:
                 "snip_delete":  "Löschen",
                 "snip_empty":   "Noch keine Snippets — klick \"+ Snippet hinzufügen\".",
                 "snip_testing": "Wechsle ins Zielfenster… tippt in {sec}s",
+                "snip_delete_confirm": "Dieses Snippet löschen?",
             },
         })
 
@@ -321,6 +323,58 @@ class Plugin:
             self.ctx.schedule(0, self._refresh_use_badges)
         except Exception:
             pass
+        self._refresh_page()
+
+    # ── Page (BaseCamp 4.0 window, no toolkit) ────────────────────────────────
+
+    def _refresh_page(self):
+        """Ask the window to draw the page again; older applications have no
+        such call."""
+        try:
+            self.ctx.refresh_page("snippets")
+        except Exception:
+            pass
+
+    def page(self):
+        T = self.ctx.T
+        blocks = [
+            {"type": "text", "tone": "muted", "text": T("snip_hint")},
+            {"type": "button", "key": "add", "label": T("snip_add"), "style": "primary"},
+        ]
+        snippets = list(self._snippets)
+        if not snippets:
+            blocks.append({"type": "text", "tone": "muted", "text": T("snip_empty")})
+        for i, snip in enumerate(snippets):
+            blocks.append({"type": "section", "title": f"#{i + 1}", "blocks": [
+                {"type": "field", "key": f"snip:{i}:label", "label": T("snip_label"),
+                 "value": snip.get("label", "")},
+                {"type": "textarea", "key": f"snip:{i}:text", "label": T("snip_text"),
+                 "value": snip.get("text", ""), "rows": 5},
+                {"type": "text", "tone": "muted",
+                 "text": f"{snip.get('uses', 0)} {T('snip_uses')}"},
+                {"type": "button", "key": f"snip:{i}:delete", "label": T("snip_delete"),
+                 "style": "danger", "confirm": T("snip_delete_confirm")},
+            ]})
+        return blocks
+
+    def on_page(self, key, value):
+        if key == "add":
+            self._add_snippet()
+            return None
+        parts = key.split(":")
+        if len(parts) != 3 or parts[0] != "snip":
+            return None
+        try:
+            idx = int(parts[1])
+        except ValueError:
+            return None
+        if parts[2] == "label":
+            self._on_label_change(idx, str(value or ""))
+        elif parts[2] == "text":
+            self._on_text_change(idx, str(value or ""))
+        elif parts[2] == "delete":
+            self._delete_snippet(idx)
+        return None
 
     # ── The picture on the key ────────────────────────────────────────────────
 
@@ -447,6 +501,8 @@ class Plugin:
         return self._frame
 
     def _rebuild_rows(self):
+        if self._scroll is None:
+            return          # no panel built (the 4.0 window uses page())
         for row in self._rows:
             try:
                 row["frame"].destroy()

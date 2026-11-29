@@ -166,6 +166,9 @@ class Plugin:
         self._win = None  # HueWindow instance
         self._fetching = False
         self._waiters = []      # run on the interface thread after a fetch
+        self._pair_state = ""   # "", "pairing", "paired", "failed" (page)
+        self._ip_draft = None   # the bridge IP typed on the page, not paired yet
+        self._page_kicked = False
 
         ctx.register_translations({
             "en": {
@@ -192,6 +195,8 @@ class Plugin:
                 "hue_toggle":      "Hue: Toggle Light",
                 "hue_scene":       "Hue: Activate Scene",
                 "hue_bri":         "Hue: Brightness",
+                "hue_brightness":  "Brightness",
+                "hue_power":       "On",
             },
             "de": {
                 "hue_title":       "Philips Hue",
@@ -217,6 +222,8 @@ class Plugin:
                 "hue_toggle":      "Hue: Licht umschalten",
                 "hue_scene":       "Hue: Szene aktivieren",
                 "hue_bri":         "Hue: Helligkeit",
+                "hue_brightness":  "Helligkeit",
+                "hue_power":       "An",
             }
         })
 
@@ -304,6 +311,7 @@ class Plugin:
         self._bridge_ip = ip
         self._pair_lbl.configure(text=self.ctx.T("hue_pairing"), text_color=YLW)
         self._pair_btn.configure(state="disabled")
+        self._pair_state = "pairing"
         threading.Thread(target=self._pair_loop, args=(ip,), daemon=True).start()
 
     def _pair_loop(self, ip):
@@ -322,10 +330,14 @@ class Plugin:
         self.ctx.schedule(0, lambda: self._on_paired(False))
 
     def _on_paired(self, ok):
-        self._pair_btn.configure(state="normal")
-        self._pair_lbl.configure(
-            text=self.ctx.T("hue_paired") if ok else self.ctx.T("hue_pair_fail"),
-            text_color=GRN if ok else RED)
+        self._pair_state = "paired" if ok else "failed"
+        # The panel may never have been built (pairing started on the page).
+        if getattr(self, "_pair_btn", None) is not None:
+            self._pair_btn.configure(state="normal")
+            self._pair_lbl.configure(
+                text=self.ctx.T("hue_paired") if ok else self.ctx.T("hue_pair_fail"),
+                text_color=GRN if ok else RED)
+        self._refresh_page()
         if ok:
             # Nothing asked the bridge after pairing, so a window opened
             # before it went on saying there was no bridge (#16).
@@ -413,6 +425,7 @@ class Plugin:
 
     def _on_fetched(self):
         self._update_panel_status()
+        self._refresh_page()
         if self._win and self._win.winfo_exists():
             self._win.refresh()
         self._update_displaypad()
@@ -423,6 +436,216 @@ class Plugin:
                 cb()
             except Exception as e:
                 print(f"[hue_control] after fetch: {e}", flush=True)
+
+    # ── Page (BaseCamp 4.0 window, no toolkit) ───────────────────────────────
+
+    def _refresh_page(self):
+        """Ask the window to draw the page again; older applications have no
+        such call."""
+        try:
+            self.ctx.refresh_page("hue_control")
+        except Exception:
+            pass
+
+    def _bg(self, fn):
+        """Run `fn` off the calling thread, then refresh the page."""
+        def run():
+            try:
+                fn()
+            except Exception as e:
+                print(f"[hue_control] page action: {e}", flush=True)
+            self._refresh_page()
+        threading.Thread(target=run, daemon=True).start()
+
+    @staticmethod
+    def _to_pct(bri, on):
+        if not on:
+            return 0
+        return max(1, min(100, int(round(int(bri) * 100 / 254))))
+
+    def page(self):
+        """The page: cached state only, never the network."""
+        T = self.ctx.T
+        have_bridge = bool(self._bridge_ip and self._api_key)
+        if have_bridge and not self._connected and not self._fetching \
+                and not self._last_error and not self._page_kicked:
+            # First time the page is asked: fill the cache in the background;
+            # _on_fetched refreshes the page when the answer is in.
+            self._page_kicked = True
+            self.refresh_async()
+
+        with self._lock:
+            lights = dict(self._lights)
+            groups = dict(self._groups)
+            scenes = dict(self._scenes)
+            connected = self._connected
+            why = self._last_error
+
+        blocks = []
+        if connected:
+            blocks.append({"type": "status", "tone": "ok",
+                           "text": f"{T('hue_connected')}  ({len(lights)} {T('hue_lights').lower()})"})
+        elif self._fetching and not why:
+            blocks.append({"type": "status", "tone": "info", "text": T("hue_connecting")})
+        elif not have_bridge:
+            blocks.append({"type": "status", "tone": "warn", "text": T("hue_no_bridge")})
+        else:
+            text = T("hue_disconnected") + (f": {why}" if why else "")
+            blocks.append({"type": "status", "tone": "err", "text": text})
+
+        ip = self._ip_draft if self._ip_draft is not None else self._bridge_ip
+        pairing = self._pair_state == "pairing"
+        blocks.append({"type": "row", "blocks": [
+            {"type": "field", "key": "ip", "label": T("hue_bridge_ip"),
+             "value": ip or "", "placeholder": "192.168.x.x"},
+            {"type": "button", "key": "pair", "label": T("hue_pair"),
+             "style": "primary", "disabled": pairing},
+        ]})
+        if self._pair_state:
+            tone, msg = {"pairing": ("info", "hue_pairing"),
+                         "paired": ("ok", "hue_paired"),
+                         "failed": ("err", "hue_pair_fail")}[self._pair_state]
+            blocks.append({"type": "text", "tone": tone, "text": T(msg)})
+
+        if not connected:
+            if have_bridge:
+                blocks.append({"type": "button", "key": "retry",
+                               "label": T("hue_retry"), "disabled": self._fetching})
+            return blocks
+
+        blocks.append({"type": "row", "blocks": [
+            {"type": "button", "key": "all_on", "label": T("hue_all_on")},
+            {"type": "button", "key": "all_off", "label": T("hue_all_off"),
+             "style": "danger"},
+        ]})
+
+        def by_name(d):
+            return sorted(d, key=lambda k: d[k].get("name", ""))
+
+        used = set()
+        if groups:
+            blocks.append({"type": "heading", "text": T("hue_groups")})
+        for gid in by_name(groups):
+            g = groups[gid]
+            action = g.get("action", {}) or {}
+            is_on = bool(g.get("state", {}).get("any_on", False))
+            inner = [
+                {"type": "toggle", "key": f"group:{gid}:on",
+                 "label": T("hue_power"), "value": is_on},
+                {"type": "slider", "key": f"group:{gid}:bri",
+                 "label": T("hue_brightness"), "min": 0, "max": 100, "unit": "%",
+                 "value": self._to_pct(action.get("bri", 254), is_on)},
+            ]
+            mine = [sid for sid in by_name(scenes) if scenes[sid].get("group") == gid]
+            used.update(mine)
+            if mine:
+                inner.append({"type": "row", "blocks": [
+                    {"type": "button", "key": f"scene:{sid}",
+                     "label": scenes[sid].get("name", f"Scene {sid}")}
+                    for sid in mine]})
+            blocks.append({"type": "section",
+                           "title": g.get("name", f"Group {gid}"), "blocks": inner})
+
+        rest = [sid for sid in by_name(scenes) if sid not in used]
+        if rest:
+            blocks.append({"type": "section", "title": T("hue_scenes"), "blocks": [
+                {"type": "row", "blocks": [
+                    {"type": "button", "key": f"scene:{sid}",
+                     "label": scenes[sid].get("name", f"Scene {sid}")}
+                    for sid in rest]}]})
+
+        if lights:
+            blocks.append({"type": "heading", "text": T("hue_lights")})
+        for lid in by_name(lights):
+            st = lights[lid].get("state", {}) or {}
+            is_on = bool(st.get("on", False))
+            blocks.append({"type": "section",
+                           "title": lights[lid].get("name", f"Light {lid}"),
+                           "blocks": [
+                {"type": "toggle", "key": f"light:{lid}:on",
+                 "label": T("hue_power"), "value": is_on},
+                {"type": "slider", "key": f"light:{lid}:bri",
+                 "label": T("hue_brightness"), "min": 0, "max": 100, "unit": "%",
+                 "value": self._to_pct(st.get("bri", 254), is_on)},
+            ]})
+        return blocks
+
+    def on_page(self, key, value):
+        """A control on the page changed. Bridge calls run in the
+        background; the page is refreshed when they are done."""
+        T = self.ctx.T
+        if key == "ip":
+            self._ip_draft = str(value or "").strip()
+            return None
+        if key == "pair":
+            if self._pair_state == "pairing":
+                return T("hue_pairing")
+            ip = (self._ip_draft if self._ip_draft is not None else self._bridge_ip) or ""
+            ip = ip.strip()
+            if not ip:
+                return T("hue_no_bridge")
+            self._bridge_ip = ip
+            self._ip_draft = None
+            self._pair_state = "pairing"
+            threading.Thread(target=self._pair_loop, args=(ip,), daemon=True).start()
+            return T("hue_pairing")
+        if not (self._bridge_ip and self._api_key):
+            return T("hue_no_bridge")
+        if key == "retry":
+            self._bg(lambda: self._fetch(include_scenes=True))
+            return None
+        if key in ("all_on", "all_off"):
+            on = key == "all_on"
+            with self._lock:
+                for g in self._groups.values():
+                    g.setdefault("state", {})["any_on"] = on
+                for l in self._lights.values():
+                    l.setdefault("state", {})["on"] = on
+
+            def send():
+                _hue("PUT", self._bridge_ip, self._api_key, "groups/0/action", {"on": on})
+                self._fetch()
+            self._bg(send)
+            return None
+        parts = key.split(":")
+        if len(parts) == 2 and parts[0] == "scene":
+            sid = parts[1]
+            gid = self._scenes.get(sid, {}).get("group", "")
+            self._bg(lambda: self._action_scene(f"{gid}:{sid}"))
+            return None
+        if len(parts) == 3 and parts[0] in ("group", "light"):
+            kind, oid, what = parts
+            table = self._groups if kind == "group" else self._lights
+            if oid not in table:
+                return None
+            path = f"groups/{oid}/action" if kind == "group" else f"lights/{oid}/state"
+            if what == "on":
+                on = bool(value)
+                with self._lock:
+                    if kind == "group":
+                        table[oid].setdefault("state", {})["any_on"] = on
+                    else:
+                        table[oid].setdefault("state", {})["on"] = on
+
+                def send():
+                    _hue("PUT", self._bridge_ip, self._api_key, path, {"on": on})
+                    self._fetch()
+                self._bg(send)
+            elif what == "bri":
+                try:
+                    pct = max(0, min(100, int(value)))
+                except (TypeError, ValueError):
+                    return None
+                bri = max(1, min(254, int(pct * 254 / 100)))
+                with self._lock:
+                    if kind == "group":
+                        table[oid].setdefault("state", {})["any_on"] = pct > 0
+                        table[oid].setdefault("action", {})["bri"] = bri
+                    else:
+                        table[oid].setdefault("state", {})["on"] = pct > 0
+                        table[oid].setdefault("state", {})["bri"] = bri
+                self._bg(lambda: self._action_bri(f"{kind}:{oid}:{pct}"))
+        return None
 
     # ── Action handlers ──────────────────────────────────────────────────────
 
