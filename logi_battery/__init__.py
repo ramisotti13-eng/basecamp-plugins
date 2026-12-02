@@ -38,6 +38,7 @@ DARK = (40, 40, 64)
 GREEN = (34, 197, 94)
 YELLOW = (245, 190, 11)
 RED = (239, 68, 68)
+BOLT = (255, 214, 0)
 
 
 class RecvTimeout(Exception):
@@ -347,7 +348,7 @@ def render_key(status, T):
         d.rounded_rectangle([24, 18, 24 + w, 40], radius=2, fill=col)
     if ok and status.get("charging"):
         bolt = [(53, 15), (41, 31), (49, 31), (45, 43), (60, 26), (51, 26), (56, 15)]
-        d.polygon(bolt, fill=WHITE, outline=BG)
+        d.polygon(bolt, fill=BOLT, outline=BG)
     if ok:
         _centered(d, 50, "%d %%" % pct, 24, WHITE)
     else:
