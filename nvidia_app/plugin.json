@@ -1,0 +1,14 @@
+{
+  "id": "nvidia_app",
+  "name": "NVIDIA App",
+  "version": "1.0.0",
+  "author": "BaseCamp Linux",
+  "description": "The NVIDIA App's shortcuts as keys: Instant Replay, recording, screenshot, photo mode, filters, overlays, microphone (Windows)",
+  "help": "Needs the NVIDIA App (or GeForce Experience) on Windows. Pick the action 'NVIDIA App' for a key and choose what it does: open the overlay, save Instant Replay, Instant Replay on/off, start/stop recording, screenshot, photo mode, game filter, performance overlay on/off or microphone on/off. A press sends the shortcut that is set in the NVIDIA App; it is read anew on every press, so a shortcut changed there is right at once. Functions that have no shortcut in the NVIDIA App are not listed, and a key whose shortcut was removed flashes red. The key shows what it does and its shortcut. Push to talk is not offered (it needs the key held). Not on Linux: the NVIDIA App does not exist there.",
+  "type": [
+    "service",
+    "action"
+  ],
+  "entry": "__init__",
+  "requires": []
+}
