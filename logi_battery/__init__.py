@@ -347,11 +347,13 @@ STRINGS = {
     "en": {"lb_type": "Logitech battery", "lb_device": "Device", "lb_off": "off", "lb_nohub": "G HUB?",
            "lb_missing": "?",
            "lb_notice_nohub": "Needs Logitech G HUB running on this PC. The list shows the devices G HUB reported last.",
-           "lb_notice_linux": "Works on Windows with Logitech G HUB only."},
+           "lb_notice_linux": "Works on Windows with Logitech G HUB only.",
+           "lb_notice_asking": "Asking G HUB for its devices: press \"Reload list\" in a moment."},
     "de": {"lb_type": "Logitech-Akku", "lb_device": "Gerät", "lb_off": "aus", "lb_nohub": "G HUB?",
            "lb_missing": "?",
            "lb_notice_nohub": "Braucht das laufende Logitech G HUB auf diesem PC. Die Liste zeigt die Geräte, die G HUB zuletzt gemeldet hat.",
-           "lb_notice_linux": "Funktioniert nur unter Windows mit Logitech G HUB."},
+           "lb_notice_linux": "Funktioniert nur unter Windows mit Logitech G HUB.",
+           "lb_notice_asking": "Frage G HUB nach seinen Geräten: gleich auf \"Liste neu laden\" drücken."},
 }
 
 
@@ -366,7 +368,16 @@ class Plugin:
         self._dp = {}                 # key index -> md5 of what was pushed
         self._vp = {}                 # (pad, page, key) -> md5
         self._pushed_at = 0.0
-        self._known = []              # the last device list, for the form
+        self._known = []              # the last device list, for the form (kept in the config)
+        self._probe = None            # a short connection that fills the form's list
+        self._probed_at = -1e9
+        self._hub_ok = None           # did the last background ask reach G HUB
+        try:
+            cfg = ctx.load_plugin_config(TYPE_ID) or {}
+            self._known = [d for d in cfg.get("devices") or []
+                           if isinstance(d, dict) and d.get("model") and d.get("long")]
+        except Exception:
+            pass
         ctx.register_translations(STRINGS)
         if getattr(ctx, "api_forms", 0) >= 1:
             ctx.register_action_type(TYPE_ID, ctx.T("lb_type"), self._press, form=self._form)
@@ -376,12 +387,20 @@ class Plugin:
     # the key form: answers from memory
     def _form(self):
         T = self.ctx.T
+        self._remember()
         devs = self.state.devices() or self._known
-        if devs:
-            self._known = devs
         notice, tone = "", ""
         if not self.windows:
             notice, tone = T("lb_notice_linux"), "warn"
+        elif self.client is None:
+            # No key of this type is shown, so the service does not run: ask
+            # G HUB in the background for the list (at most every 30 s).
+            if not self.state.listed or time.monotonic() - self._probed_at > 30:
+                self._start_probe()
+            if not devs:
+                notice = T("lb_notice_asking")
+            elif self._hub_ok is False:
+                notice, tone = T("lb_notice_nohub"), "warn"
         elif not self.state.connected:
             notice, tone = T("lb_notice_nohub"), "warn"
         field = {"id": "device", "kind": "select", "label": T("lb_device"),
@@ -389,6 +408,40 @@ class Plugin:
         if devs:
             field["default"] = devs[0]["model"]
         return {"v": 1, "fields": [field], "notice": notice, "tone": tone}
+
+    def _remember(self):
+        """Keep the device list for the form, in the config too."""
+        devs = [{"model": d["model"], "name": d["name"], "long": d["long"]} for d in self.state.devices()]
+        if devs and devs != self._known:
+            self._known = devs
+            try:
+                self.ctx.save_plugin_config(TYPE_ID, {"devices": devs})
+            except Exception:
+                pass
+
+    def _start_probe(self):
+        if self._probe is not None and self._probe.alive():
+            return
+        probe = self._client_class(self.state, self._remember)
+        self._probe = probe
+        self._probed_at = time.monotonic()
+        probe.start()
+
+        def end():
+            for _ in range(100):
+                if self.state.listed:
+                    break
+                time.sleep(0.1)
+            self._remember()
+            self._hub_ok = bool(self.state.connected)
+            probe.stop()
+            if self.client is None:
+                self.state.connected = False    # the list stays, for the form
+        threading.Thread(target=end, name="logi-battery-probe", daemon=True).start()
+
+    def _changed(self):
+        self._remember()
+        self.redraw()
 
     def _press(self, value):
         if self.client is not None:
@@ -400,7 +453,7 @@ class Plugin:
             self._dp.clear()          # a page just entered shows none of our pictures yet
             self._vp.clear()
         if self.windows and self.client is None:
-            self.client = self._client_class(self.state, self.redraw)
+            self.client = self._client_class(self.state, self._changed)
             self.client.start()
         self.redraw()
 

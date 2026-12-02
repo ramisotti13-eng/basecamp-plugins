@@ -221,6 +221,7 @@ class FakeClient:
         self.state, self.on_change = state, on_change
         self.started = self.stopped = False
         self.refreshed = 0
+        PROBES.append(self)
 
     def start(self):
         self.started = True
@@ -228,8 +229,15 @@ class FakeClient:
     def stop(self):
         self.stopped = True
 
+    def alive(self):
+        return self.started and not self.stopped
+
     def refresh(self):
         self.refreshed += 1
+
+
+CONFIG = {}
+PROBES = []
 
 
 class Ctx:
@@ -242,6 +250,12 @@ class Ctx:
         self.actions = list(self.actions)
         self.actions[2] = {"type": "logi_battery", "action": ""}
         self.vkeys = [{"pad": "p1", "page": 0, "key": 4, "action": ""}]
+
+    def load_plugin_config(self, pid):
+        return dict(CONFIG.get(pid, {}))
+
+    def save_plugin_config(self, pid, data):
+        CONFIG[pid] = json.loads(json.dumps(data))
 
     def register_translations(self, d):
         self.strings = d["en"]
@@ -274,8 +288,11 @@ p = LB.Plugin(ctx, client_class=FakeClient, windows=True)
 label, handler, kw = ctx.types["logi_battery"]
 check("registered with a form", "form" in kw and label == "Logitech battery", (label, kw.keys()))
 form = kw["form"]()
-check("form without G HUB: one device field, a notice", form["fields"][0]["id"] == "device"
-      and form["notice"] and form["tone"] == "warn", form)
+check("first form, no key shown: G HUB is asked in the background, the notice says so",
+      form["fields"][0]["id"] == "device" and form["fields"][0]["options"] == [] and len(PROBES) == 1
+      and PROBES[0].started and "Reload list" in form["notice"], form)
+kw["form"]()
+check("a second form while it asks starts no second probe", len(PROBES) == 1)
 p.state.connected = True
 p.state.handle(devices_msg(A50, MOUSE))
 p.state.handle(battery_msg("dev00000000", 55))
@@ -284,6 +301,14 @@ opts = form["fields"][0]["options"]
 check("form: the battery devices, the model as value, the long name as label",
       opts == [{"value": "a50", "label": "A50 Gaming Headset"}] and form["fields"][0].get("default") == "a50"
       and not form["notice"], form)
+check("the list is kept in the config", CONFIG.get("logi_battery") == {"devices": [
+    {"model": "a50", "name": "A50", "long": "A50 Gaming Headset"}]}, CONFIG)
+again = Ctx()
+LB.Plugin(again, client_class=FakeClient, windows=True)
+f2 = again.types["logi_battery"][2]["form"]()
+check("after a restart the form lists the kept devices at once",
+      f2["fields"][0]["options"] == [{"value": "a50", "label": "A50 Gaming Headset"}]
+      and "Reload list" not in f2["notice"], f2)
 lin = Ctx()
 pl = LB.Plugin(lin, client_class=FakeClient, windows=False)
 check("form on Linux: says Windows with G HUB only", "Windows" in lin.types["logi_battery"][2]["form"]()["notice"])
