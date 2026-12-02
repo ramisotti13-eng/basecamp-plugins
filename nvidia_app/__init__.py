@@ -20,17 +20,17 @@ from PIL import Image, ImageDraw, ImageFont
 TYPE_ID = "nvidia_app"
 REG_PATH = r"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS"
 
-#: function id -> (registry name, short text on the key)
+#: function id -> (registry name, short text on the key, Tabler icon)
 FUNCTIONS = {
-    "overlay": ("GFEOverlayHKeyV2", "OVERLAY"),
-    "replay_save": ("DVRHKey", "REPLAY"),
-    "replay_toggle": ("IRToggleHKey", "REPLAY"),
-    "record": ("ManualHKey", "REC"),
-    "screenshot": ("ScreenshotHKey", "SHOT"),
-    "photo": ("AnselUIHKey", "PHOTO"),
-    "filter": ("FSUIHKeyV1", "FILTER"),
-    "perf": ("PMOCOverlayHKey", "PERF"),
-    "mic": ("MicToggleHKey", "MIC"),
+    "overlay": ("GFEOverlayHKeyV2", "OVERLAY", "layout-dashboard"),
+    "replay_save": ("DVRHKey", "REPLAY", "device-floppy"),
+    "replay_toggle": ("IRToggleHKey", "REPLAY", "history"),
+    "record": ("ManualHKey", "REC", "player-record"),
+    "screenshot": ("ScreenshotHKey", "SHOT", "screenshot"),
+    "photo": ("AnselUIHKey", "PHOTO", "camera"),
+    "filter": ("FSUIHKeyV1", "FILTER", "color-filter"),
+    "perf": ("PMOCOverlayHKey", "PERF", "gauge"),
+    "mic": ("MicToggleHKey", "MIC", "microphone"),
 }
 
 GREEN = (118, 185, 0)
@@ -185,19 +185,47 @@ def _centered(draw, y, text, size, fill):
     draw.text(((102 - draw.textlength(text, font=font)) / 2, y), text, fill=fill, font=font)
 
 
+_icon_cache = {}
+
+
+def _icon(name, px):
+    """(font, glyph) of a Tabler icon from the application's key designer
+    (MIT licence, bundled with the application since 4.2), or None."""
+    key = (name, px)
+    if key not in _icon_cache:
+        found = None
+        try:
+            from core import key_designer as kd
+            folder, index = kd.icons_dir(), kd.icon_index()
+            entry = (index or {}).get("icons", {}).get(name)
+            if folder and entry:
+                font = ImageFont.truetype(os.path.join(folder, "tabler-icons.ttf"), px)
+                found = (font, chr(int(entry["u"], 16)))
+        except Exception:
+            found = None
+        _icon_cache[key] = found
+    return _icon_cache[key]
+
+
 def render_key(fn, keys, T):
-    """The key's picture: NVIDIA's green on top, what it does, its shortcut."""
+    """The key's picture: NVIDIA's green on top, a symbol and what it does,
+    its shortcut at the bottom. Without the application's symbols (before
+    4.2) the text is drawn larger instead."""
     img = Image.new("RGB", (102, 102), BG)
     d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, 101, 5], fill=GREEN)
-    _centered(d, 10, "NVIDIA", 12, GREEN)
-    short = FUNCTIONS.get(fn, ("", "?"))[1]
-    if fn == "record":
-        d.ellipse([12, 38, 24, 50], fill=RED)
-    _centered(d, 32, short, 22, WHITE)
+    d.rectangle([0, 0, 101, 4], fill=GREEN)
+    entry = FUNCTIONS.get(fn, ("", "?", ""))
+    short, icon = entry[1], entry[2]
     sub = T("nv_sub_" + fn)
-    if sub and sub != "nv_sub_" + fn:
-        _centered(d, 60, sub, 12, GREY)
+    label = short if not sub or sub == "nv_sub_" + fn else "%s %s" % (short, sub.upper())
+    glyph = _icon(icon, 40) if icon else None
+    if glyph:
+        font, ch = glyph
+        d.text((51, 30), ch, font=font, fill=RED if fn == "record" else GREEN, anchor="mm")
+        _centered(d, 56, label, 13, WHITE)
+    else:
+        _centered(d, 14, "NVIDIA", 12, GREEN)
+        _centered(d, 34, short, 22, WHITE)
     _centered(d, 80, combo_text(keys, T) if keys else T("nv_unset"), 13, WHITE if keys else RED)
     return img
 

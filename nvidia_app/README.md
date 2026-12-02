@@ -29,7 +29,9 @@ In the key editor of the DisplayPad or a virtual pad, pick the action
 A press sends the shortcut that is **set in the NVIDIA App**, read anew on
 every press: change a shortcut there and the key follows. Functions without a
 shortcut there are not listed, and a key whose shortcut was removed flashes
-red. The key shows what it does and its shortcut.
+red. The key shows a symbol, what it does and its shortcut. The symbols are
+Tabler Icons (MIT licence), which the application brings along for its key
+designer (4.2 and later); an older version shows the text only.
 
 Push to talk is not offered: it needs the key held down.
 
