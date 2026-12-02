@@ -1,6 +1,8 @@
 """Philips Hue -- control Hue lights from DisplayPad buttons."""
 import json
+import re
 import threading
+import time
 import urllib.request
 import customtkinter as ctk
 from PIL import Image, ImageDraw
@@ -161,6 +163,14 @@ class Plugin:
         self._lights = {}
         self._groups = {}
         self._scenes = {}
+        snap = cfg.get("catalog")
+        # What the bridge last told us (names and ids, no state), so a key can
+        # be edited with the bridge off.
+        self._snapshot = snap if isinstance(snap, dict) and isinstance(snap.get("targets"), list) else None
+        self._snapshot_saved = json.dumps(self._snapshot, sort_keys=True) if self._snapshot else ""
+        self._snapshot_ts = 0.0
+        self._last_fetch_ts = 0.0
+        self._logged = set()
         self._connected = False
         self._last_error = ""   # why not, for the status line (#16)
         self._win = None  # HueWindow instance
@@ -197,6 +207,29 @@ class Plugin:
                 "hue_bri":         "Hue: Brightness",
                 "hue_brightness":  "Brightness",
                 "hue_power":       "On",
+                "hue_action":      "Hue",
+                "hue_all_lights":  "All lights",
+                "hue_f_target":    "Light or room",
+                "hue_f_action":    "Action",
+                "hue_f_level":     "Brightness (percent)",
+                "hue_f_color":     "Colour",
+                "hue_f_scene":     "Scene",
+                "hue_op_toggle":   "Toggle",
+                "hue_op_on":       "Switch on",
+                "hue_op_off":      "Switch off",
+                "hue_op_brighter": "Brighter (10 percent, for repeat while held)",
+                "hue_op_darker":   "Darker (10 percent, for repeat while held)",
+                "hue_op_bri":      "Brightness",
+                "hue_op_color":    "Colour",
+                "hue_op_scene":    "Scene",
+                "hue_group_rooms": "Rooms",
+                "hue_group_lights": "Lights",
+                "hue_notice_stale": "The bridge is not reachable; showing the last known lights.",
+                "hue_notice_unpaired": "No bridge paired yet: pair it in Settings > Plugins > Philips Hue.",
+                "hue_err_no_bridge": "No bridge paired",
+                "hue_err_no_answer": "The bridge did not answer",
+                "hue_err_not_found": "Light, room or scene not found on the bridge",
+                "hue_err_bad_value": "Unreadable Hue key",
             },
             "de": {
                 "hue_title":       "Philips Hue",
@@ -224,12 +257,58 @@ class Plugin:
                 "hue_bri":         "Hue: Helligkeit",
                 "hue_brightness":  "Helligkeit",
                 "hue_power":       "An",
+                "hue_action":      "Hue",
+                "hue_all_lights":  "Alle Lampen",
+                "hue_f_target":    "Lampe oder Raum",
+                "hue_f_action":    "Aktion",
+                "hue_f_level":     "Helligkeit (Prozent)",
+                "hue_f_color":     "Farbe",
+                "hue_f_scene":     "Szene",
+                "hue_op_toggle":   "Umschalten",
+                "hue_op_on":       "Einschalten",
+                "hue_op_off":      "Ausschalten",
+                "hue_op_brighter": "Heller (10 Prozent, für Wiederholen beim Halten)",
+                "hue_op_darker":   "Dunkler (10 Prozent, für Wiederholen beim Halten)",
+                "hue_op_bri":      "Helligkeit",
+                "hue_op_color":    "Farbe",
+                "hue_op_scene":    "Szene",
+                "hue_group_rooms": "Räume",
+                "hue_group_lights": "Lampen",
+                "hue_notice_stale": "Die Bridge ist nicht erreichbar; es werden die zuletzt bekannten Lampen gezeigt.",
+                "hue_notice_unpaired": "Noch keine Bridge gekoppelt: koppele sie unter Einstellungen > Plugins > Philips Hue.",
+                "hue_err_no_bridge": "Keine Bridge gekoppelt",
+                "hue_err_no_answer": "Die Bridge antwortet nicht",
+                "hue_err_not_found": "Lampe, Raum oder Szene nicht auf der Bridge gefunden",
+                "hue_err_bad_value": "Hue-Taste nicht lesbar",
             }
         })
 
-        ctx.register_action_type("hue_toggle", ctx.T("hue_toggle"), self._action_toggle)
-        ctx.register_action_type("hue_scene", ctx.T("hue_scene"), self._action_scene)
-        ctx.register_action_type("hue_bri", ctx.T("hue_bri"), self._action_bri)
+        self._register_actions(ctx)
+
+    def _register_actions(self, ctx):
+        """The new "hue" type with its picking form on an application that
+        has value forms (ctx.api_forms), the three old types beside it. On
+        a new application the old ones are legacy (kept out of the menu,
+        still running); on an older one they are all there is, each with a
+        flat dropdown."""
+        level = getattr(ctx, "api_forms", 0)
+        forms = isinstance(level, int) and level >= 1
+        old = (("hue_toggle", self._action_toggle, self._flat_toggle),
+               ("hue_scene", self._action_scene, self._flat_scene),
+               ("hue_bri", self._action_bri, self._flat_bri))
+        for tid, handler, flat in old:
+            try:
+                if forms:
+                    ctx.register_action_type(tid, ctx.T(tid), handler, value_options=flat, legacy=True)
+                else:
+                    ctx.register_action_type(tid, ctx.T(tid), handler, value_options=flat)
+            except TypeError:
+                ctx.register_action_type(tid, ctx.T(tid), handler)
+        if forms:
+            try:
+                ctx.register_action_type("hue", ctx.T("hue_action"), self._action_hue, form=self._value_form)
+            except TypeError:
+                pass
 
     # ── Panel (minimal — just a launcher) ────────────────────────────────────
 
@@ -324,6 +403,7 @@ class Plugin:
                     self._api_key = result[0]["success"]["username"]
                     self.ctx.save_plugin_config("hue_control", {
                         "bridge_ip": self._bridge_ip, "api_key": self._api_key})
+                    self._snapshot, self._snapshot_saved = None, ""   # another bridge, another list
                     self.ctx.schedule(0, lambda: self._on_paired(True))
                     return
             self._stop.wait(1)
@@ -382,6 +462,7 @@ class Plugin:
             return
         lights = _hue("GET", self._bridge_ip, self._api_key, "lights")
         groups = _hue("GET", self._bridge_ip, self._api_key, "groups")
+        self._last_fetch_ts = time.time()
         with self._lock:
             if isinstance(lights, dict):
                 self._lights = lights
@@ -421,6 +502,7 @@ class Plugin:
                         k: v for k, v in scenes.items()
                         if v.get("type") in ("GroupScene", "LightScene")
                         and not v.get("recycle", False)}
+        self._save_snapshot()
         self.ctx.schedule(0, self._on_fetched)
 
     def _on_fetched(self):
@@ -647,6 +729,379 @@ class Plugin:
                 self._bg(lambda: self._action_bri(f"{kind}:{oid}:{pct}"))
         return None
 
+    # ── Catalogue: what the bridge knows, for the key form ───────────────────
+
+    @staticmethod
+    def _light_caps(info):
+        state = info.get("state", {}) if isinstance(info, dict) else {}
+        caps = ["onoff"]
+        if "bri" in state:
+            caps.append("dim")
+        kind = str(info.get("type", ""))
+        # "Color temperature light" is a white-ambiance lamp: it has no colour
+        if ("olor" in kind and "emperature" not in kind) or "xy" in state:
+            caps.append("color")
+        return caps
+
+    def _catalog(self):
+        """Rooms, lights and scenes as the key form lists them, from the cache
+        (or the saved snapshot while the cache is empty). Never the network.
+
+        {"stale": bool, "targets": [{"value", "label", "group", "caps"}],
+         "scenes": {"group:ID": [{"value", "label"}]}}; caps are "onoff",
+        "dim", "color", "scene"."""
+        with self._lock:
+            lights = dict(self._lights)
+            groups = dict(self._groups)
+            scenes = dict(self._scenes)
+            connected = self._connected
+        if not lights and not groups:
+            snap = self._snapshot or {}
+            targets = [dict(t) for t in snap.get("targets", []) if isinstance(t, dict)]
+            scn = snap.get("scenes") if isinstance(snap.get("scenes"), dict) else {}
+            return {"stale": not connected, "targets": self._with_all(targets, None),
+                    "scenes": {k: [dict(x) for x in v] for k, v in scn.items() if isinstance(v, list)}}
+        light_caps = {lid: self._light_caps(info) for lid, info in lights.items()}
+        by_group = {}
+        for sid, sc in scenes.items():
+            gid = str(sc.get("group", ""))
+            if gid:
+                by_group.setdefault("group:" + gid, []).append({"value": sid, "label": str(sc.get("name", sid))})
+        for lst in by_group.values():
+            lst.sort(key=lambda x: x["label"].casefold())
+        rooms = []
+        for gid, g in groups.items():
+            caps = {"onoff"}
+            for lid in g.get("lights", []) or []:
+                caps.update(light_caps.get(str(lid), []))
+            if by_group.get("group:" + gid):
+                caps.add("scene")
+            rooms.append({"value": "group:" + gid, "label": str(g.get("name", "Group " + gid)),
+                          "group": "rooms", "caps": self._caps_list(caps)})
+        rooms.sort(key=lambda t: t["label"].casefold())
+        room_of = {}
+        for gid, g in sorted(groups.items(), key=lambda e: str(e[1].get("name", "")).casefold()):
+            if g.get("type") == "Room":
+                for lid in g.get("lights", []) or []:
+                    room_of.setdefault(str(lid), str(g.get("name", "")))
+        items = []
+        for lid, info in lights.items():
+            name = str(info.get("name", "Light " + lid))
+            room = room_of.get(lid)
+            items.append([lid, "%s (%s)" % (name, room) if room else name])
+        items.sort(key=lambda e: e[1].casefold())
+        seen = {}
+        for e in items:
+            seen[e[1]] = seen.get(e[1], 0) + 1
+        out_lights = []
+        for lid, label in items:
+            if seen[label] > 1:
+                label = "%s #%s" % (label, lid)
+            out_lights.append({"value": "light:" + lid, "label": label, "group": "lights",
+                               "caps": self._caps_list(light_caps[lid])})
+        all_caps = set()
+        for c in light_caps.values():
+            all_caps.update(c)
+        return {"stale": not connected, "targets": self._with_all(rooms + out_lights, all_caps),
+                "scenes": by_group}
+
+    @staticmethod
+    def _caps_list(caps):
+        return [c for c in ("onoff", "dim", "color", "scene") if c in caps]
+
+    def _with_all(self, targets, all_caps):
+        """The entry "All lights" (group 0) first among the rooms."""
+        targets = [t for t in targets if t.get("value") != "group:0"]
+        if all_caps is None:
+            lights = [t for t in targets if str(t.get("value", "")).startswith("light:")]
+            all_caps = {"onoff"}
+            for t in lights:
+                all_caps.update(t.get("caps", []))
+        entry = {"value": "group:0", "label": self.ctx.T("hue_all_lights"), "group": "rooms",
+                 "caps": self._caps_list(set(all_caps) - {"scene"} | {"onoff"})}
+        return [entry] + targets
+
+    def _save_snapshot(self, force=False):
+        """After a good fetch: keep names, ids and capabilities (no state, no
+        key) in the plugin's config, when they changed, at most once a minute."""
+        try:
+            cat = self._catalog()
+            if cat["stale"] and not force:
+                return
+            data = {"targets": [t for t in cat["targets"] if t.get("value") != "group:0"],
+                    "scenes": cat["scenes"]}
+            text = json.dumps(data, sort_keys=True)
+            if text == self._snapshot_saved:
+                return
+            now = time.time()
+            if not force and now - self._snapshot_ts < 60:
+                return
+            cfg = self.ctx.load_plugin_config("hue_control")
+            cfg = dict(cfg) if isinstance(cfg, dict) else {}
+            cfg["catalog"] = data
+            self.ctx.save_plugin_config("hue_control", cfg)
+            self._snapshot, self._snapshot_saved, self._snapshot_ts = data, text, now
+        except Exception as e:
+            print(f"[hue_control] snapshot: {e}", flush=True)
+
+    def _value_form(self):
+        """The form of the "hue" key action (BaseCamp's plugin value forms):
+        built from the catalogue, in the user's language. Answers from memory;
+        asks the bridge in the background when the list is old."""
+        T = self.ctx.T
+        paired = bool(self._bridge_ip and self._api_key)
+        if paired and not self._fetching and time.time() - self._last_fetch_ts > 30:
+            self.refresh_async()
+        cat = self._catalog()
+        targets = cat["targets"]
+
+        def having(cap):
+            return [t["value"] for t in targets if cap in t.get("caps", [])]
+
+        def op(value, cap=None):
+            o = {"value": value, "label": T("hue_op_" + value)}
+            if cap:
+                o["when"] = {"target": having(cap)}
+            return o
+        ops = [op("toggle"), op("on"), op("off")]
+        for value, cap in (("brighter", "dim"), ("darker", "dim"), ("bri", "dim"), ("color", "color"), ("scene", "scene")):
+            if having(cap):
+                ops.append(op(value, cap))
+        scene_opts = []
+        for key, lst in cat["scenes"].items():
+            for sc in lst:
+                scene_opts.append({"value": sc["value"], "label": sc["label"], "when": {"target": [key]}})
+        notice, tone = "", ""
+        if not paired:
+            notice = T("hue_notice_unpaired")
+        elif cat["stale"]:
+            notice, tone = T("hue_notice_stale"), "warn"
+        return {"v": 1, "fields": [
+            {"id": "target", "kind": "select", "label": T("hue_f_target"), "required": True,
+             "options": [{"value": t["value"], "label": t["label"],
+                          "group": T("hue_group_rooms") if t.get("group") == "rooms" else T("hue_group_lights")}
+                         for t in targets]},
+            {"id": "op", "kind": "select", "label": T("hue_f_action"), "options": ops},
+            {"id": "level", "kind": "range", "label": T("hue_f_level"), "min": 1, "max": 100,
+             "default": 50, "show_when": {"op": ["bri"]}},
+            {"id": "color", "kind": "color", "label": T("hue_f_color"), "default": "#FFFFFF",
+             "show_when": {"op": ["color"]}},
+            {"id": "scene", "kind": "select", "label": T("hue_f_scene"), "show_when": {"op": ["scene"]},
+             "options": scene_opts}],
+            "notice": notice, "tone": tone}
+
+    def _flat_targets(self):
+        return [(t["label"], t["value"]) for t in self._catalog()["targets"]]
+
+    def _flat_toggle(self):
+        """Flat list for the old "toggle" type (older applications)."""
+        return self._flat_targets()
+
+    def _flat_scene(self):
+        cat = self._catalog()
+        names = {t["value"]: t["label"] for t in cat["targets"]}
+        out = []
+        for key, lst in sorted(cat["scenes"].items(), key=lambda e: names.get(e[0], "").casefold()):
+            for sc in lst:
+                out.append(("%s: %s" % (names.get(key, key), sc["label"]), "%s:%s" % (key.split(":", 1)[1], sc["value"])))
+        return out[:200]
+
+    def _flat_bri(self):
+        out = []
+        for t in self._catalog()["targets"]:
+            if "dim" not in t.get("caps", []):
+                continue
+            for pct in (0, 25, 50, 75, 100):
+                out.append(("%s: %d %%" % (t["label"], pct), "%s:%d" % (t["value"], pct)))
+        return out[:200]
+
+    # ── The "hue" key action ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _base_name(label):
+        """A light's own name from its catalogue label ("Desk (Office)", "Desk #3")."""
+        label = re.sub(r" #\d+$", "", str(label or ""))
+        return re.sub(r" \([^()]*\)$", "", label)
+
+    def _log_once(self, text):
+        if text not in self._logged:
+            self._logged.add(text)
+            print(f"[hue_control] {text}", flush=True)
+
+    def _resolve(self, data):
+        """(kind, id) of the key's target, or None. The id is used when it is
+        there and still has the name the key was made with; else a unique
+        lamp or room of that name is used; never another lamp that took over
+        an id."""
+        target = str(data.get("target", ""))
+        kind, _, oid = target.partition(":")
+        if kind not in ("light", "group") or not oid:
+            return None
+        if kind == "group" and oid == "0":
+            return ("group", "0")
+        label = str((data.get("labels") or {}).get("target", ""))
+        with self._lock:
+            pool = dict(self._lights if kind == "light" else self._groups)
+        if not pool:
+            return None
+        want = self._base_name(label) if kind == "light" else label
+        names = {i: str(v.get("name", "")) for i, v in pool.items()}
+        if oid in names and (not label or names[oid] == want):
+            return (kind, oid)
+        if not label:
+            return None
+        hits = [i for i, n in names.items() if n == want]
+        return (kind, hits[0]) if len(hits) == 1 else None
+
+    def _resolve_scene(self, data, gid):
+        sid = str(data.get("scene", ""))
+        label = str((data.get("labels") or {}).get("scene", ""))
+        with self._lock:
+            scenes = {k: v for k, v in self._scenes.items() if str(v.get("group", gid)) == str(gid)}
+        if sid in scenes and (not label or scenes[sid].get("name") == label):
+            return sid
+        if not label:
+            return None
+        hits = [k for k, v in scenes.items() if v.get("name") == label]
+        return hits[0] if len(hits) == 1 else None
+
+    @staticmethod
+    def _hex_to_xy(color):
+        """#RRGGBB to the bridge's CIE xy (wide gamut matrix, white point for black)."""
+        try:
+            c = str(color).lstrip("#")
+            r, g, b = (int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+        except Exception:
+            return [0.3227, 0.329]
+
+        def lin(v):
+            return ((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92
+        r, g, b = lin(r), lin(g), lin(b)
+        X = r * 0.664511 + g * 0.154324 + b * 0.162028
+        Y = r * 0.283881 + g * 0.668433 + b * 0.047685
+        Z = r * 0.000088 + g * 0.072310 + b * 0.986039
+        total = X + Y + Z
+        if total <= 0:
+            return [0.3227, 0.329]
+        return [round(X / total, 4), round(Y / total, 4)]
+
+    def _put(self, kind, oid, data):
+        """One PUT to a light or a group; None when it went through, else why."""
+        path = f"lights/{oid}/state" if kind == "light" else f"groups/{oid}/action"
+        res = _hue("PUT", self._bridge_ip, self._api_key, path, data)
+        if res is None:
+            return self.ctx.T("hue_err_no_answer")
+        return _hue_error(res)
+
+    def _state_of(self, kind, oid):
+        """(on, bri) from the cache."""
+        with self._lock:
+            if kind == "light":
+                st = self._lights.get(oid, {}).get("state", {})
+                return bool(st.get("on", False)), int(st.get("bri", 254) or 254)
+            if oid == "0":
+                lights = [l.get("state", {}) for l in self._lights.values()]
+                on = [s for s in lights if s.get("on")]
+                return bool(on), int((on[0].get("bri", 254) if on else 254) or 254)
+            g = self._groups.get(oid, {})
+            return bool(g.get("state", {}).get("any_on", False)), int(g.get("action", {}).get("bri", 254) or 254)
+
+    def _remember(self, kind, oid, **state):
+        """Keep the cache in step after a dimming press (a held key repeats
+        faster than the bridge is asked)."""
+        with self._lock:
+            if kind == "light":
+                self._lights.get(oid, {}).setdefault("state", {}).update(state)
+            elif oid == "0":
+                for l in self._lights.values():
+                    l.setdefault("state", {}).update(state)
+            elif oid in self._groups:
+                g = self._groups[oid]
+                g.setdefault("action", {}).update({k: v for k, v in state.items() if k == "bri"})
+                if "on" in state:
+                    g.setdefault("state", {})["any_on"] = state["on"]
+
+    STEP = 25     # 10 percent of the bridge's 1..254
+
+    def _action_hue(self, value):
+        """The key "Hue". Returns None, or a short reason the key failed (the
+        application flashes the key red for a string)."""
+        T = self.ctx.T
+        try:
+            data = json.loads(value)
+        except Exception:
+            data = None
+        if not isinstance(data, dict) or data.get("v") != 1:
+            self._log_once("unreadable key value")
+            return T("hue_err_bad_value")
+        op = data.get("op")
+        if op not in ("toggle", "on", "off", "brighter", "darker", "bri", "color", "scene"):
+            self._log_once("unknown action %r" % (op,))
+            return T("hue_err_bad_value")
+        if not self._bridge_ip or not self._api_key:
+            return T("hue_err_no_bridge")
+        try:
+            return self._run_hue(data, op)
+        except Exception as e:
+            print(f"[hue_control] key action: {e}", flush=True)
+            return T("hue_err_bad_value")
+
+    def _run_hue(self, data, op):
+        T = self.ctx.T
+        found = self._resolve(data)
+        if found is None:
+            self._log_once("not found on the bridge: %s" % ((data.get("labels") or {}).get("target") or data.get("target")))
+            return T("hue_err_not_found")
+        kind, oid = found
+        err = None
+        if op == "scene":
+            if kind != "group":
+                return T("hue_err_not_found")
+            sid = self._resolve_scene(data, oid)
+            if sid is None:
+                self._log_once("scene not found on the bridge: %s" % ((data.get("labels") or {}).get("scene") or data.get("scene")))
+                return T("hue_err_not_found")
+            err = self._put("group", oid, {"scene": sid})
+        elif op == "toggle":
+            on, _ = self._state_of(kind, oid)
+            err = self._put(kind, oid, {"on": not on})
+        elif op in ("on", "off"):
+            err = self._put(kind, oid, {"on": op == "on"})
+        elif op == "bri":
+            try:
+                pct = int(data.get("level"))
+            except (TypeError, ValueError):
+                return T("hue_err_bad_value")
+            pct = max(1, min(100, pct))
+            err = self._put(kind, oid, {"bri": max(1, min(254, int(pct * 254 / 100))), "on": True})
+        elif op == "color":
+            err = self._put(kind, oid, {"on": True, "xy": self._hex_to_xy(data.get("color"))})
+        else:
+            return self._dim(kind, oid, op == "brighter")
+        self._fetch()
+        return err
+
+    def _dim(self, kind, oid, up):
+        """Brighter or darker by 10 percent. Meant for repeat while held: it
+        never switches a light off; "brighter" on a light that is off switches
+        it on at the lowest step, "darker" on one that is off does nothing."""
+        on, bri = self._state_of(kind, oid)
+        if not on:
+            if not up:
+                return None
+            err = self._put(kind, oid, {"on": True, "bri": self.STEP})
+            self._remember(kind, oid, on=True, bri=self.STEP)
+            return err
+        new = max(1, min(254, bri + (self.STEP if up else -self.STEP)))
+        if new == bri:
+            return None
+        if 1 <= bri + (self.STEP if up else -self.STEP) <= 254:
+            err = self._put(kind, oid, {"bri_inc": self.STEP if up else -self.STEP})
+        else:
+            err = self._put(kind, oid, {"bri": new})
+        self._remember(kind, oid, bri=new)
+        return err
+
     # ── Action handlers ──────────────────────────────────────────────────────
 
     def _action_toggle(self, value):
@@ -714,10 +1169,59 @@ class Plugin:
         except Exception:
             return []
 
+    def _image_for(self, atype, aval):
+        """The picture of a Hue key (any of the four types), or None."""
+        if not aval:
+            return None
+        if atype == "hue_toggle":
+            return self._render_btn(aval)
+        if atype == "hue_scene":
+            return self._render_scene_btn(aval)
+        if atype == "hue_bri":
+            return self._render_bri_btn(aval)
+        if atype != "hue":
+            return None
+        try:
+            data = json.loads(aval)
+        except Exception:
+            return None
+        if not isinstance(data, dict) or data.get("v") != 1:
+            return None
+        found = self._resolve(data)
+        if found is None:
+            return None
+        kind, oid = found
+        op = data.get("op")
+        if op in ("toggle", "on", "off", "brighter", "darker"):
+            return self._render_btn(f"{kind}:{oid}")
+        if op == "bri":
+            try:
+                return self._render_bri_btn(f"{kind}:{oid}:{max(1, min(100, int(data.get('level'))))}")
+            except (TypeError, ValueError):
+                return None
+        if op == "color":
+            return self._render_btn(f"{kind}:{oid}", tint=self._tint(data.get("color")))
+        if op == "scene" and kind == "group":
+            sid = self._resolve_scene(data, oid)
+            return self._render_scene_btn(f"{oid}:{sid}") if sid else None
+        return None
+
+    @staticmethod
+    def _tint(color):
+        try:
+            c = str(color).lstrip("#")
+            return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+        except Exception:
+            return (255, 255, 255)
+
     def _update_displaypad(self):
         """Render Hue button images, save to disk, and register with DisplayPad.
         Only pushes when the image content actually changed (avoids USB conflicts).
         """
+        try:
+            self._update_vpads()
+        except Exception as e:
+            print(f"[hue_control] virtual pads: {e}", flush=True)
         import os, hashlib
         try:
             FRAME_DIR = _frame_dir()
@@ -727,13 +1231,7 @@ class Plugin:
         dp = self.ctx.get_displaypad()
         for i, act in enumerate(actions):
             atype, aval = act.get("type", ""), act.get("action", "")
-            img = None
-            if atype == "hue_toggle" and aval:
-                img = self._render_btn(aval)
-            elif atype == "hue_scene" and aval:
-                img = self._render_scene_btn(aval)
-            elif atype == "hue_bri" and aval:
-                img = self._render_bri_btn(aval)
+            img = self._image_for(atype, aval)
 
             if not img:
                 continue
@@ -761,12 +1259,52 @@ class Plugin:
             # Push to device
             self.ctx.push_displaypad_image(i, img)
 
-    def _render_btn(self, value):
+    def _update_vpads(self):
+        """The same pictures on the keys of virtual pads that carry a Hue
+        action on the page they show (BaseCamp 4.0 and later). A picture is
+        pushed when it changed, and again after 20 s so a page that came back
+        gets it; the application sends at most 5 a second per key."""
+        get = getattr(self.ctx, "get_vpad_keys", None)
+        push = getattr(self.ctx, "push_vpad_image", None)
+        if get is None or push is None:
+            return
+        import hashlib
+        if not hasattr(self, "_vp_hashes"):
+            self._vp_hashes = {}
+        now = time.time()
+        for atype in ("hue", "hue_toggle", "hue_scene", "hue_bri"):
+            try:
+                keys = get(atype) or []
+            except Exception:
+                continue
+            for k in keys:
+                try:
+                    mark = (k["pad"], k["page"], k["key"])
+                    img = self._image_for(atype, k.get("action", ""))
+                    if img is None:
+                        continue
+                    h = hashlib.md5(img.tobytes()).hexdigest()
+                    last = self._vp_hashes.get(mark)
+                    if last and last[0] == h and now - last[1] < 20:
+                        continue
+                    if push(k["pad"], k["key"], img):
+                        self._vp_hashes[mark] = (h, now)
+                except Exception as e:
+                    print(f"[hue_control] virtual pad key: {e}", flush=True)
+
+    def _render_btn(self, value, tint=None):
         parts = value.split(":", 1)
         if len(parts) != 2:
             return None
         kind, oid = parts
-        if kind == "light":
+        if kind == "group" and oid == "0":
+            name = self.ctx.T("hue_all_lights")
+            with self._lock:
+                states = [l.get("state", {}) for l in self._lights.values()]
+            on = [s for s in states if s.get("on")]
+            is_on = bool(on)
+            rgb = _light_rgb(on[0]) if on else (40, 40, 40)
+        elif kind == "light":
             info = self._lights.get(oid, {})
             name, state = info.get("name", f"L{oid}"), info.get("state", {})
             is_on, rgb = state.get("on", False), _light_rgb(state)
@@ -777,9 +1315,11 @@ class Plugin:
             rgb = _light_rgb(info.get("action", {})) if is_on else (40, 40, 40)
         else:
             return None
+        if tint is not None:
+            rgb = tint          # a colour key shows the colour it sets
         img = Image.new("RGB", (102, 102), (16, 16, 36))
         draw = ImageDraw.Draw(img)
-        draw.ellipse([31, 18, 71, 58], fill=rgb if is_on else (40, 40, 40),
+        draw.ellipse([31, 18, 71, 58], fill=rgb if (is_on or tint is not None) else (40, 40, 40),
                       outline=(80, 80, 80) if not is_on else None)
         try:
             from PIL import ImageFont

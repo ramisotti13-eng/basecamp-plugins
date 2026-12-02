@@ -3,8 +3,8 @@
     {
       "id": "hue_control",
       "name": "Philips Hue",
-      "version": "1.4.0",
-      "description": "Control your Philips Hue lights from DisplayPad buttons",
+      "version": "1.5.0",
+      "description": "Control your Philips Hue lights, rooms and scenes from keys, picked from what your bridge knows",
       "author": "BaseCamp Linux",
       "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/hue_control"
     },

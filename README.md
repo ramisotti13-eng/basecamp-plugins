@@ -6,7 +6,7 @@ Optional plugins for [BaseCamp Linux](https://github.com/ramisotti13-eng/BaseCam
 
 | Plugin | Description |
 |--------|-------------|
-| [Philips Hue](hue_control/) | Control Hue lights & scenes from DisplayPad buttons |
+| [Philips Hue](hue_control/) | Control Hue lights, rooms & scenes from keys, picked from a list |
 | [System Monitor](system_monitor/) | Live CPU, RAM, GPU temp and disk usage on DisplayPad |
 | [DisplayPad Clock](dp_clock/) | Live clock on DisplayPad — seconds, AM/PM, date display, plus a built-in stopwatch |
 | [Snippets](snippets/) | Text expander — bind DisplayPad buttons to multi-line snippets with `{date}` / `{clipboard}` / `{cursor}` placeholders |

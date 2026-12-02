@@ -268,7 +268,9 @@ check("second pair press does not start another", p.on_page("pair", None) == "hu
 bridge.gate.set()
 ok = wait_for(lambda: p._pair_state == "paired")
 check("pairing finished in the background", ok, p._pair_state)
-check("key stored", ctx.cfg["hue_control"] == {"bridge_ip": "10.0.0.9", "api_key": "NEWKEY"}, str(ctx.cfg))
+saved = ctx.cfg["hue_control"]
+check("key stored", (saved["bridge_ip"], saved["api_key"]) == ("10.0.0.9", "NEWKEY")
+      and set(saved) <= {"bridge_ip", "api_key", "catalog"}, str(ctx.cfg))
 check("page refreshed when pairing ended", "hue_control" in ctx.refreshes)
 settle(p)
 check("after pairing the lights were asked", wait_for(lambda: p._connected))
