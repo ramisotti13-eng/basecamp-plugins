@@ -387,6 +387,56 @@ def _save_frame(img, path):
     os.replace(tmp, path)
 
 
+# A copy of the settings outside the plugin's folder. The plugin's config.json
+# sits in that folder, and an application before 4.2.2 removed the folder with
+# everything in it on each plugin update: the settings were gone after every
+# update. load_settings() takes the copy back when config.json is missing.
+def _kept_path(ctx, pid):
+    base = getattr(ctx, "config_dir", None)
+    return os.path.join(base, "plugin_data", pid + ".json") if base else None
+
+
+def load_settings(ctx, pid):
+    data = ctx.load_plugin_config(pid) or {}
+    path = _kept_path(ctx, pid)
+    if not path:
+        return data
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)
+    except (OSError, TypeError, ValueError):
+        kept = None
+    if data:
+        if kept != data:                # settings from before this version: copy them now
+            _write_copy(path, pid, data)
+        return data
+    if isinstance(kept, dict) and kept:
+        try:
+            ctx.save_plugin_config(pid, kept)       # config.json again, as before the update
+        except Exception:
+            pass
+        return kept
+    return data
+
+
+def save_settings(ctx, pid, data):
+    ctx.save_plugin_config(pid, data)
+    path = _kept_path(ctx, pid)
+    if path:
+        _write_copy(path, pid, data)
+
+
+def _write_copy(path, pid, data):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("[%s] keeping the settings: %s" % (pid, e), flush=True)
+
+
 # ── the plugin ──────────────────────────────────────────────────────────────
 
 STRINGS = {
@@ -422,7 +472,7 @@ class Plugin:
         self._probed_at = -1e9
         self._hub_ok = None           # did the last background ask reach G HUB
         try:
-            cfg = ctx.load_plugin_config(TYPE_ID) or {}
+            cfg = load_settings(ctx, TYPE_ID) or {}
             self._known = [d for d in cfg.get("devices") or []
                            if isinstance(d, dict) and d.get("model") and d.get("long")]
         except Exception:
@@ -466,7 +516,7 @@ class Plugin:
         if devs and devs != self._known:
             self._known = devs
             try:
-                self.ctx.save_plugin_config(TYPE_ID, {"devices": devs})
+                save_settings(self.ctx, TYPE_ID, {"devices": devs})
             except Exception:
                 pass
 
