@@ -653,8 +653,36 @@ def test_strings_complete():
 def test_versions():
     pj = json.load(open(os.path.join(HERE, "hue_control", "plugin.json"), encoding="utf-8"))
     pl = [x for x in json.load(open(os.path.join(HERE, "plugins.json"), encoding="utf-8"))["plugins"] if x["id"] == "hue_control"][0]
-    check("version is 1.5.0 in plugin.json and plugins.json", pj["version"] == pl["version"] == "1.5.0", (pj["version"], pl["version"]))
+    check("version is 1.5.2 in plugin.json and plugins.json", pj["version"] == pl["version"] == "1.5.2", (pj["version"], pl["version"]))
     check("descriptions match", pj["description"] == pl["description"])
+
+
+def test_pairing_survives_an_update():
+    """An application before 4.2.2 removed the plugin's folder, config.json
+    with it, on each update: the plugin keeps the pairing outside as well."""
+    ctx = Ctx()
+    ctx.config_dir = tempfile.mkdtemp(prefix="basecamp-hue-cfgdir-")
+    Plugin(ctx)
+    kept = os.path.join(ctx.config_dir, "plugin_data", "hue_control.json")
+    with open(kept, encoding="utf-8") as f:
+        check("a paired bridge is kept outside the plugin's folder too",
+              json.load(f) == {"bridge_ip": "10.0.0.2", "api_key": "KEY"})
+    ctx.cfg = {}                                    # the update took config.json
+    p = Plugin(ctx)
+    check("after the update the bridge is still paired, config.json written again",
+          (p._bridge_ip, p._api_key) == ("10.0.0.2", "KEY")
+          and ctx.cfg["hue_control"]["api_key"] == "KEY", ctx.cfg)
+    fresh = Ctx()
+    fresh.cfg = {}
+    fresh.config_dir = tempfile.mkdtemp(prefix="basecamp-hue-cfgdir-")
+    q = Plugin(fresh)
+    check("never paired: nothing is made up", (q._bridge_ip, q._api_key) == ("", "")
+          and not os.path.exists(os.path.join(fresh.config_dir, "plugin_data")))
+    old = Ctx()
+    if hasattr(old, "config_dir"):
+        del old.config_dir
+    Plugin(old)
+    check("an application without config_dir: no copy, no crash", True)
 
 
 def main():

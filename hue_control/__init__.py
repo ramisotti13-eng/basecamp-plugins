@@ -71,6 +71,41 @@ def _key_font(bold, size):
     return _font_cache[key]
 
 
+# The pairing, kept outside the plugin's folder as well. The plugin's own
+# config.json sits in its folder, and an application before 4.2.2 removed that
+# folder with everything in it on each plugin update: the bridge had to be
+# paired again after every update.
+def _pairing_file(ctx):
+    base = getattr(ctx, "config_dir", None)
+    return os.path.join(base, "plugin_data", "hue_control.json") if base else None
+
+
+def _read_pairing(ctx):
+    path = _pairing_file(ctx)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("bridge_ip") and data.get("api_key"):
+            return {"bridge_ip": str(data["bridge_ip"]), "api_key": str(data["api_key"])}
+    except (OSError, TypeError, ValueError):
+        pass
+    return None
+
+
+def _write_pairing(ctx, ip, key):
+    path = _pairing_file(ctx)
+    if not path or not ip or not key:
+        return
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"bridge_ip": ip, "api_key": key}, f)
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"[hue_control] keeping the pairing: {e}", flush=True)
+
+
 def _fit_lines(draw, text, font, width=94, max_lines=1):
     """`text` broken at spaces into at most `max_lines` lines that each fit
     `width` pixels; the last one ends in an ellipsis when the rest does not
@@ -211,6 +246,19 @@ class Plugin:
         cfg = ctx.load_plugin_config("hue_control")
         self._bridge_ip = cfg.get("bridge_ip", "")
         self._api_key = cfg.get("api_key", "")
+        if self._bridge_ip and self._api_key:
+            if _read_pairing(ctx) != {"bridge_ip": self._bridge_ip, "api_key": self._api_key}:
+                _write_pairing(ctx, self._bridge_ip, self._api_key)
+        else:
+            kept = _read_pairing(ctx)
+            if kept:                    # an update took the config: the bridge stays paired
+                self._bridge_ip, self._api_key = kept["bridge_ip"], kept["api_key"]
+                cfg = dict(cfg) if isinstance(cfg, dict) else {}
+                cfg.update(kept)
+                try:
+                    ctx.save_plugin_config("hue_control", cfg)
+                except Exception:
+                    pass
 
         self._lights = {}
         self._groups = {}
@@ -459,6 +507,7 @@ class Plugin:
                     self._api_key = result[0]["success"]["username"]
                     self.ctx.save_plugin_config("hue_control", {
                         "bridge_ip": self._bridge_ip, "api_key": self._api_key})
+                    _write_pairing(self.ctx, self._bridge_ip, self._api_key)
                     self._snapshot, self._snapshot_saved = None, ""   # another bridge, another list
                     self.ctx.schedule(0, lambda: self._on_paired(True))
                     return

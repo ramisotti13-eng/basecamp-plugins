@@ -1,7 +1,7 @@
 {
   "id": "hue_control",
   "name": "Philips Hue",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "author": "BaseCamp Linux",
   "description": "Control your Philips Hue lights, rooms and scenes from keys, picked from what your bridge knows",
   "help": "First pair your Hue Bridge in the plugin panel (press the bridge button, then click 'Pair'). Then pick the action Hue for a key in the key editor: choose the light, room or All lights from the list, then what the key does: toggle, switch on, switch off, brighter, darker, brightness, colour, scene, or scene on/off (a second press switches the room off). Nothing is typed. Brighter and darker change the brightness by 10 percent and are made for 'repeat while held'; they never switch a light off. The list comes from what your bridge knows, so a new light shows up after 'Reload list'; with the bridge off the last known lights are shown. A key whose light or scene was removed from the bridge does nothing and flashes red. Entertainment groups are not listed: they belong to the sync software and do not appear in the Hue app either. The older actions (Toggle light, Activate scene, Brightness) still work on keys that use them; on older BaseCamp versions they are offered with a list.",
