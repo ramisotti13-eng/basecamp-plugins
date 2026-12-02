@@ -171,6 +171,8 @@ class Plugin:
         self._snapshot_ts = 0.0
         self._last_fetch_ts = 0.0
         self._logged = set()
+        self._dim_lock = threading.Lock()
+        self._dim_state = {}
         self._connected = False
         self._last_error = ""   # why not, for the status line (#16)
         self._win = None  # HueWindow instance
@@ -890,6 +892,8 @@ class Plugin:
              "options": scene_opts}],
             "notice": notice, "tone": tone}
 
+    MAX_FLAT = 1000      # the application's limit for one list (core/plugin_forms.MAX_OPTIONS)
+
     def _flat_targets(self):
         return [(t["label"], t["value"]) for t in self._catalog()["targets"]]
 
@@ -904,7 +908,7 @@ class Plugin:
         for key, lst in sorted(cat["scenes"].items(), key=lambda e: names.get(e[0], "").casefold()):
             for sc in lst:
                 out.append(("%s: %s" % (names.get(key, key), sc["label"]), "%s:%s" % (key.split(":", 1)[1], sc["value"])))
-        return out[:200]
+        return out[:self.MAX_FLAT]
 
     def _flat_bri(self):
         out = []
@@ -913,7 +917,7 @@ class Plugin:
                 continue
             for pct in (0, 25, 50, 75, 100):
                 out.append(("%s: %d %%" % (t["label"], pct), "%s:%d" % (t["value"], pct)))
-        return out[:200]
+        return out[:self.MAX_FLAT]
 
     # ── The "hue" key action ─────────────────────────────────────────────────
 
@@ -944,13 +948,24 @@ class Plugin:
             pool = dict(self._lights if kind == "light" else self._groups)
         if not pool:
             return None
-        want = self._base_name(label) if kind == "light" else label
-        names = {i: str(v.get("name", "")) for i, v in pool.items()}
-        if oid in names and (not label or names[oid] == want):
+        raw = {i: str(v.get("name", "")) for i, v in pool.items()}
+        if kind == "light":
+            # what the form listed it as: "Desk (Office)", "Desk (Office) #3", or just "Desk"
+            listed = {t["value"].split(":", 1)[1]: t["label"] for t in self._catalog()["targets"]
+                      if t["value"].startswith("light:")}
+            names = {i: {raw[i], listed.get(i, raw[i])} for i in raw}
+        else:
+            names = {i: {raw[i]} for i in raw}
+        if oid in names and (not label or label in names[oid]):
             return (kind, oid)
         if not label:
             return None
-        hits = [i for i, n in names.items() if n == want]
+        # a name is compared whole first, so a light called "Lamp (1)" is itself;
+        # only when nothing has that exact name is a trailing room suffix cut off
+        hits = [i for i, n in names.items() if label in n]
+        if not hits and kind == "light":
+            base = self._base_name(label)
+            hits = [i for i, n in raw.items() if n == base]
         return (kind, hits[0]) if len(hits) == 1 else None
 
     def _resolve_scene(self, data, gid):
@@ -1081,22 +1096,73 @@ class Plugin:
         self._fetch()
         return err
 
+    DIM_GAP = {"light": 0.1, "group": 1.0}     # seconds between two dimming PUTs to one target
+
     def _dim(self, kind, oid, up):
-        """Brighter or darker by 10 percent. Meant for repeat while held: it
-        never switches a light off; "brighter" on a light that is off switches
-        it on at the lowest step, "darker" on one that is off does nothing."""
+        """Brighter or darker by 10 percent. Meant for repeat while held, so
+        presses are coalesced per target: at most one PUT in flight, the steps
+        that arrive meanwhile are added up into one, and two PUTs are at least
+        DIM_GAP apart (100 ms for a light, 1 s for a room). The press that finds
+        the target idle is sent at once and its failure is returned; the others
+        return None. It never switches a light off; "brighter" on a light that
+        is off switches it on at the lowest step, "darker" on one that is off
+        does nothing."""
+        step = self.STEP if up else -self.STEP
+        key = (kind, oid)
+        with self._dim_lock:
+            st = self._dim_state.setdefault(key, {"pending": 0, "busy": False, "last": 0.0})
+            st["pending"] += step
+            if st["busy"]:
+                return None
+            wait = st["last"] + self.DIM_GAP.get(kind, 1.0) - time.time()
+            st["busy"] = True
+            if wait <= 0:
+                delta, st["pending"] = st["pending"], 0
+                inline = True
+            else:
+                inline = False
+        if inline:
+            err = self._send_dim(kind, oid, delta)
+            self._dim_finish(key)
+            return err
+        threading.Thread(target=self._dim_worker, args=(key, wait), daemon=True).start()
+        return None
+
+    def _dim_finish(self, key):
+        """After a send: more steps came in meanwhile, so a worker takes them."""
+        with self._dim_lock:
+            st = self._dim_state[key]
+            st["last"] = time.time()
+            if st["pending"] == 0:
+                st["busy"] = False
+                return
+        threading.Thread(target=self._dim_worker, args=(key, self.DIM_GAP.get(key[0], 1.0)), daemon=True).start()
+
+    def _dim_worker(self, key, wait):
+        time.sleep(max(0.0, wait))
+        with self._dim_lock:
+            st = self._dim_state[key]
+            delta, st["pending"] = st["pending"], 0
+        try:
+            err = self._send_dim(key[0], key[1], delta) if delta else None
+            if err:
+                print(f"[hue_control] dimming: {err}", flush=True)
+        finally:
+            self._dim_finish(key)
+
+    def _send_dim(self, kind, oid, delta):
         on, bri = self._state_of(kind, oid)
         if not on:
-            if not up:
+            if delta <= 0:
                 return None
             err = self._put(kind, oid, {"on": True, "bri": self.STEP})
             self._remember(kind, oid, on=True, bri=self.STEP)
             return err
-        new = max(1, min(254, bri + (self.STEP if up else -self.STEP)))
+        new = max(1, min(254, bri + delta))
         if new == bri:
             return None
-        if 1 <= bri + (self.STEP if up else -self.STEP) <= 254:
-            err = self._put(kind, oid, {"bri_inc": self.STEP if up else -self.STEP})
+        if new == bri + delta:
+            err = self._put(kind, oid, {"bri_inc": delta})
         else:
             err = self._put(kind, oid, {"bri": new})
         self._remember(kind, oid, bri=new)

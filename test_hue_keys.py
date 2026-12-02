@@ -164,6 +164,23 @@ def run_hue(p, **v):
     return p._action_hue(json.dumps(v))
 
 
+def dim_idle(p, timeout=5.0):
+    """Wait until no dimming worker is busy (they live on daemon threads)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if not any(st["busy"] for st in p._dim_state.values()):
+            return
+        time.sleep(0.02)
+
+
+def dim(p, **v):
+    """One dimming press, then wait for it to be sent (the keys coalesce)."""
+    r = run_hue(p, **v)
+    dim_idle(p)
+    time.sleep(0.01)
+    return r
+
+
 def tgt(cat, value):
     return next(t for t in cat["targets"] if t["value"] == value)
 
@@ -267,45 +284,75 @@ def test_hex_to_xy():
 
 def test_dimming():
     ctx, bridge, p = make()
-    run_hue(p, target="light:1", op="brighter", labels={"target": "Desk (Office)"})
+    dim(p, target="light:1", op="brighter", labels={"target": "Desk (Office)"})
     check("brighter: 10 percent step (+25)", ("lights/1/state", {"bri_inc": 25}) in bridge.puts(), bridge.puts())
-    run_hue(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
+    dim(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
     check("darker: -25", ("lights/1/state", {"bri_inc": -25}) in bridge.puts())
-    run_hue(p, target="group:1", op="brighter", labels={"target": "Office"})
+    dim(p, target="group:1", op="brighter", labels={"target": "Office"})
     check("group brighter uses bri_inc on the group", ("groups/1/action", {"bri_inc": 25}) in bridge.puts())
     # the floor: never off
     bridge.lights["1"]["state"]["bri"] = 10
     p._fetch()
     bridge.calls.clear()
-    run_hue(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
+    dim(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
     check("darker near the floor goes to 1, never off", bridge.puts() == [("lights/1/state", {"bri": 1})], bridge.puts())
     bridge.calls.clear()
-    run_hue(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
+    dim(p, target="light:1", op="darker", labels={"target": "Desk (Office)"})
     check("darker at the floor sends nothing", bridge.puts() == [], bridge.puts())
     check("no off was ever sent", all("on" not in d or d["on"] for _, d in bridge.puts()))
     # the ceiling light is off: brighter switches it on at the lowest step
     bridge.calls.clear()
-    run_hue(p, target="light:2", op="brighter", labels={"target": "Ceiling (Office)"})
+    dim(p, target="light:2", op="brighter", labels={"target": "Ceiling (Office)"})
     check("brighter on an off light: on at the lowest step", bridge.puts() == [("lights/2/state", {"on": True, "bri": 25})], bridge.puts())
     bridge.calls.clear()
     bridge.lights["2"]["state"]["on"] = False
     p._fetch()
     bridge.calls.clear()
-    run_hue(p, target="light:2", op="darker", labels={"target": "Ceiling (Office)"})
+    dim(p, target="light:2", op="darker", labels={"target": "Ceiling (Office)"})
     check("darker on an off light does nothing", bridge.puts() == [])
     # the top
     bridge.lights["3"]["state"]["bri"] = 250
     p._fetch()
     bridge.calls.clear()
-    run_hue(p, target="light:3", op="brighter", labels={"target": "Strip"})
+    dim(p, target="light:3", op="brighter", labels={"target": "Strip"})
     check("brighter near the top clamps to 254", bridge.puts() == [("lights/3/state", {"bri": 254})], bridge.puts())
     # held: the cache follows without asking the bridge
     ctx, bridge, p = make()
     for _ in range(3):
-        run_hue(p, target="light:1", op="brighter", labels={"target": "Desk (Office)"})
+        dim(p, target="light:1", op="brighter", labels={"target": "Desk (Office)"})
+        time.sleep(0.11)
     check("a held key repeats with no GET in between", [c for c in bridge.calls if c[0] == "GET"] == [])
     check("and keeps climbing", [d for _, d in bridge.puts()] == [{"bri_inc": 25}] * 3)
     check("the cache followed", p._lights["1"]["state"]["bri"] == 127 + 75, p._lights["1"]["state"]["bri"])
+
+
+def test_dimming_is_coalesced():
+    ctx, bridge, p = make()
+    bridge.lights["1"]["state"]["bri"] = 10
+    p._fetch()
+    bridge.calls.clear()
+    t0 = time.time()
+    for _ in range(8):
+        run_hue(p, target="light:1", op="brighter", labels={"target": "Desk (Office)"})
+        time.sleep(0.005)
+    dim_idle(p)
+    puts = [d for pth, d in bridge.puts() if pth == "lights/1/state"]
+    total = sum(d.get("bri_inc", 0) for d in puts)
+    check("8 quick brighter presses make few PUTs", 1 <= len(puts) <= 3, puts)
+    check("and the steps add up (8 x 25)", total == 200 and bridge.lights["1"]["state"]["bri"] == 210, (total, bridge.lights["1"]["state"]["bri"]))
+    check("no GET while dimming", [c for c in bridge.calls if c[0] == "GET"] == [])
+    # 20 repeats of darker on a group: a second apart at most one PUT each
+    bridge.calls.clear()
+    p._groups["1"]["action"]["bri"] = 254
+    p._groups["1"]["state"]["any_on"] = True
+    for _ in range(20):
+        run_hue(p, target="group:1", op="darker", labels={"target": "Office"})
+    dim_idle(p)
+    gputs = [d for pth, d in bridge.puts() if pth == "groups/1/action"]
+    check("20 group repeats make at most 2 PUTs", 1 <= len(gputs) <= 2, gputs)
+    check("a group's steps add up (20 x -25 clamps to 1)", p._groups["1"]["action"]["bri"] == 1
+          and sum(d.get("bri_inc", 0) for d in gputs) + sum(d["bri"] - 254 for d in gputs if "bri" in d) <= -200, gputs)
+    check("never off", all(d.get("on", True) for d in gputs))
 
 
 def test_resolve_removed_and_renumbered():
@@ -337,6 +384,28 @@ def test_resolve_removed_and_renumbered():
     p._scenes = dict(bridge.scenes)
     run_hue(p, target="group:1", op="scene", scene="sa", labels={"target": "Office", "scene": "Relax"})
     check("scene renumbered: found by its name", ("groups/1/action", {"scene": "zz"}) in bridge.puts())
+
+
+def test_resolve_names_with_brackets():
+    ctx, bridge, p = make()
+    bridge.lights["4"] = {"name": "Lamp (1)", "type": "Dimmable light", "state": {"on": True, "bri": 100}}
+    bridge.lights["5"] = {"name": "Lamp #3", "type": "Dimmable light", "state": {"on": True, "bri": 100}}
+    p._fetch(include_scenes=True)
+    labels = {t["value"]: t["label"] for t in p._catalog()["targets"]}
+    run_hue(p, target="light:4", op="off", labels={"target": labels["light:4"]})
+    check("a light named Lamp (1) resolves by id", ("lights/4/state", {"on": False}) in bridge.puts(), bridge.puts())
+    run_hue(p, target="light:5", op="off", labels={"target": labels["light:5"]})
+    check("a light named Lamp #3 resolves by id", ("lights/5/state", {"on": False}) in bridge.puts())
+    # renumbered: the id is gone, the whole name still finds it
+    bridge.lights["14"] = bridge.lights.pop("4")
+    p._fetch(include_scenes=True)
+    run_hue(p, target="light:4", op="on", labels={"target": "Lamp (1)"})
+    check("Lamp (1) renumbered: found by its whole name", ("lights/14/state", {"on": True}) in bridge.puts(), bridge.puts())
+    # an old value with the room suffix still works
+    run_hue(p, target="light:1", op="on", labels={"target": "Desk (Office)"})
+    check("old value with the room still resolves", ("lights/1/state", {"on": True}) in bridge.puts())
+    run_hue(p, target="light:1", op="off", labels={"target": "Desk"})
+    check("old value with the raw name still resolves", ("lights/1/state", {"on": False}) in bridge.puts())
 
 
 def test_failures_are_returned():
@@ -444,7 +513,27 @@ def test_flat_lists():
     ctx, bridge, p = make()
     check("toggle list values", ("Desk (Office)", "light:1") in p._flat_toggle() and ("Office", "group:1") in p._flat_toggle())
     check("scene list value is GID:SID", ("Office: Relax", "1:sa") in p._flat_scene(), p._flat_scene())
-    check("bri list capped", len(p._flat_bri()) <= 200 and ("Office: 50 %", "group:1:50") in p._flat_bri())
+    check("bri list capped", len(p._flat_bri()) <= 1000 and ("Office: 50 %", "group:1:50") in p._flat_bri())
+
+
+def test_big_bridge():
+    ctx, bridge, p = make()
+    bridge.groups = {}
+    bridge.scenes = {}
+    for r in range(15):
+        bridge.groups[str(r + 1)] = {"name": "Room %02d" % r, "type": "Room", "lights": ["1"], "state": {"any_on": False}, "action": {}}
+        for n in range(20):
+            bridge.scenes["s%d_%d" % (r, n)] = {"name": "Scene %d" % n, "type": "GroupScene", "group": str(r + 1)}
+    p._fetch(include_scenes=True)
+    spec = p._value_form()
+    check("15 rooms x 20 scenes: 300 scene options", len(spec["fields"][4]["options"]) == 300, len(spec["fields"][4]["options"]))
+    check("the flat scene list holds them all", len(p._flat_scene()) == 300, len(p._flat_scene()))
+    if HAVE_APP:
+        from core.plugin_forms import sanitize
+        s = sanitize(spec)
+        check("the app keeps all 300", len(s["fields"][4]["options"]) == 300)
+        check("and the scene of the last room is offered for it only",
+              [o for o in s["fields"][4]["options"] if o["value"] == "s14_19"][0]["when"] == {"target": ["group:15"]})
 
 
 # ── P4 / P4b: pictures ───────────────────────────────────────────────────────
