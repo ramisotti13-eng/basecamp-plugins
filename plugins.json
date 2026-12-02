@@ -47,6 +47,14 @@
       "description": "Play a video file on a DisplayPad key, started by writing its path to a named pipe (needs opencv-python)",
       "author": "FransM",
       "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/dp_video"
+    },
+    {
+      "id": "logi_battery",
+      "name": "Logitech Battery",
+      "version": "1.0.0",
+      "description": "The battery of a Logitech headset, mouse or keyboard on a key, from Logitech G HUB (Windows)",
+      "author": "BaseCamp Linux",
+      "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/logi_battery"
     }
   ]
 }
