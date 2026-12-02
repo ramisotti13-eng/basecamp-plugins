@@ -266,6 +266,15 @@ def test_ops():
     check("brightness 50 percent", ("groups/1/action", {"bri": 127, "on": True}) in bridge.puts())
     run_hue(p, target="group:1", op="scene", scene="sa", labels={"target": "Office", "scene": "Relax"})
     check("scene", ("groups/1/action", {"scene": "sa"}) in bridge.puts())
+    # Scene on/off: a room with a light on goes off, a dark room gets the scene (ren: "a second press does not switch off").
+    p._groups["1"]["state"]["any_on"] = True
+    n = len(bridge.puts())
+    run_hue(p, target="group:1", op="scene_toggle", scene="sa", labels={"target": "Office", "scene": "Relax"})
+    check("scene on/off with the room on: the room goes off", ("groups/1/action", {"on": False}) in bridge.puts()[n:], bridge.puts()[n:])
+    p._groups["1"]["state"]["any_on"] = False
+    n = len(bridge.puts())
+    run_hue(p, target="group:1", op="scene_toggle", scene="sa", labels={"target": "Office", "scene": "Relax"})
+    check("scene on/off with the room off: the scene", ("groups/1/action", {"scene": "sa"}) in bridge.puts()[n:], bridge.puts()[n:])
     r = run_hue(p, target="light:3", op="color", color="#FF0000", labels={"target": "Strip"})
     put = next(d for pth, d in bridge.puts() if pth == "lights/3/state" and "xy" in d)
     check("colour red is xy near (0.70, 0.30), on", put["on"] is True and 0.65 < put["xy"][0] < 0.72
@@ -468,7 +477,7 @@ def test_form_spec_valid():
     spec = p._value_form()
     check("fields", [f["id"] for f in spec["fields"]] == ["target", "op", "level", "color", "scene"])
     ops = {o["value"]: o for o in spec["fields"][1]["options"]}
-    check("all eight actions", list(ops) == ["toggle", "on", "off", "brighter", "darker", "bri", "color", "scene"], list(ops))
+    check("all nine actions", list(ops) == ["toggle", "on", "off", "brighter", "darker", "bri", "color", "scene", "scene_toggle"], list(ops))
     check("colour is not offered for a plain light", "light:2" not in ops["color"]["when"]["target"]
           and "light:3" in ops["color"]["when"]["target"])
     check("a light has no scene action", all(not v.startswith("light:") for v in ops["scene"]["when"]["target"]))
@@ -481,7 +490,7 @@ def test_form_spec_valid():
         s = sanitize(spec)
         check("the app's sanitiser keeps everything", s is not None and [f["id"] for f in s["fields"]] == ["target", "op", "level", "color", "scene"]
               and len(s["fields"][0]["options"]) == len(spec["fields"][0]["options"])
-              and len(s["fields"][1]["options"]) == 8 and len(s["fields"][4]["options"]) == 2)
+              and len(s["fields"][1]["options"]) == 9 and len(s["fields"][4]["options"]) == 2)
     else:
         print("skip  the app has no core/plugin_forms.py (set BASECAMP_APP)")
 

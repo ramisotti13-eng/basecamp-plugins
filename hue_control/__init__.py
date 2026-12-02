@@ -245,6 +245,7 @@ class Plugin:
                 "hue_op_bri":      "Brightness",
                 "hue_op_color":    "Colour",
                 "hue_op_scene":    "Scene",
+                "hue_op_scene_toggle": "Scene on/off",
                 "hue_group_rooms": "Rooms",
                 "hue_group_lights": "Lights",
                 "hue_notice_stale": "The bridge is not reachable; showing the last known lights.",
@@ -295,6 +296,7 @@ class Plugin:
                 "hue_op_bri":      "Helligkeit",
                 "hue_op_color":    "Farbe",
                 "hue_op_scene":    "Szene",
+                "hue_op_scene_toggle": "Szene an/aus",
                 "hue_group_rooms": "Räume",
                 "hue_group_lights": "Lampen",
                 "hue_notice_stale": "Die Bridge ist nicht erreichbar; es werden die zuletzt bekannten Lampen gezeigt.",
@@ -887,7 +889,8 @@ class Plugin:
                 o["when"] = {"target": having(cap)}
             return o
         ops = [op("toggle"), op("on"), op("off")]
-        for value, cap in (("brighter", "dim"), ("darker", "dim"), ("bri", "dim"), ("color", "color"), ("scene", "scene")):
+        for value, cap in (("brighter", "dim"), ("darker", "dim"), ("bri", "dim"), ("color", "color"), ("scene", "scene"),
+                           ("scene_toggle", "scene")):
             if having(cap):
                 ops.append(op(value, cap))
         scene_opts = []
@@ -912,7 +915,7 @@ class Plugin:
              "default": 50, "show_when": {"op": ["bri"]}},
             {"id": "color", "kind": "color", "label": T("hue_f_color"), "default": "#FFFFFF",
              "show_when": {"op": ["color"]}},
-            {"id": "scene", "kind": "select", "label": T("hue_f_scene"), "show_when": {"op": ["scene"]},
+            {"id": "scene", "kind": "select", "label": T("hue_f_scene"), "show_when": {"op": ["scene", "scene_toggle"]},
              "options": scene_opts}],
             "notice": notice, "tone": tone}
 
@@ -1074,7 +1077,7 @@ class Plugin:
             self._log_once("unreadable key value")
             return T("hue_err_bad_value")
         op = data.get("op")
-        if op not in ("toggle", "on", "off", "brighter", "darker", "bri", "color", "scene"):
+        if op not in ("toggle", "on", "off", "brighter", "darker", "bri", "color", "scene", "scene_toggle"):
             self._log_once("unknown action %r" % (op,))
             return T("hue_err_bad_value")
         if not self._bridge_ip or not self._api_key:
@@ -1093,14 +1096,19 @@ class Plugin:
             return T("hue_err_not_found")
         kind, oid = found
         err = None
-        if op == "scene":
+        if op in ("scene", "scene_toggle"):
             if kind != "group":
                 return T("hue_err_not_found")
             sid = self._resolve_scene(data, oid)
             if sid is None:
                 self._log_once("scene not found on the bridge: %s" % ((data.get("labels") or {}).get("scene") or data.get("scene")))
                 return T("hue_err_not_found")
-            err = self._put("group", oid, {"scene": sid})
+            # "Scene on/off": a press while a light of the room is on switches the room off, else sets
+            # the scene. A plain scene key only ever switched on, so a second press seemed to do nothing.
+            if op == "scene_toggle" and self._state_of("group", oid)[0]:
+                err = self._put("group", oid, {"on": False})
+            else:
+                err = self._put("group", oid, {"scene": sid})
         elif op == "toggle":
             on, _ = self._state_of(kind, oid)
             err = self._put(kind, oid, {"on": not on})
@@ -1291,7 +1299,7 @@ class Plugin:
                 return None
         if op == "color":
             return self._render_btn(f"{kind}:{oid}", tint=self._tint(data.get("color")))
-        if op == "scene" and kind == "group":
+        if op in ("scene", "scene_toggle") and kind == "group":
             sid = self._resolve_scene(data, oid)
             return self._render_scene_btn(f"{oid}:{sid}") if sid else None
         return None
