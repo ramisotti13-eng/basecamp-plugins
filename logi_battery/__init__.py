@@ -30,6 +30,7 @@ URL = "ws://127.0.0.1:9010"
 POLL_S = 60          # the batteries are asked again this often, events or not
 REPUSH_S = 60        # and the keys drawn again, should the pad have lost them
 RETRY_S = (5, 10, 30)
+TICK_S = 2.0         # a key edited on the page on gets its picture this soon
 
 BG = (16, 16, 36)
 WHITE = (224, 224, 240)
@@ -415,6 +416,7 @@ class Plugin:
         self._dp = {}                 # key index -> md5 of what was pushed
         self._vp = {}                 # (pad, page, key) -> md5
         self._pushed_at = 0.0
+        self._stop = threading.Event()
         self._known = []              # the last device list, for the form (kept in the config)
         self._probe = None            # a short connection that fills the form's list
         self._probed_at = -1e9
@@ -504,12 +506,26 @@ class Plugin:
         if self.windows and self.client is None:
             self.client = self._client_class(self.state, self._changed)
             self.client.start()
+        self._stop.set()
+        stop = threading.Event()
+        self._stop = stop
         self.redraw()
+        threading.Thread(target=self._tick, args=(stop,), name="logi-battery-draw", daemon=True).start()
 
     def stop(self):
+        self._stop.set()
         client, self.client = self.client, None
         if client is not None:
             client.stop()
+
+    def _tick(self, stop):
+        """A key edited on the page that is on (another function, another
+        device) gets its new picture within 2 s; unchanged keys are not sent."""
+        while not stop.wait(TICK_S):
+            try:
+                self.redraw()
+            except Exception as e:
+                print("[%s] redraw: %s" % (TYPE_ID, e), flush=True)
 
     def _show_in_app(self, page, i, img):
         """The frame as a file the app's key grid shows (as Hue and System

@@ -35,6 +35,9 @@ spec = importlib.util.spec_from_file_location("plugin_logi_battery", os.path.joi
 LB = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = LB
 spec.loader.exec_module(LB)
+# frames go to a folder of this test, never the application's own
+FRAMES = tempfile.mkdtemp(prefix="basecamp-frames-")
+LB._frame_dir = lambda: FRAMES
 
 # ── G HUB's messages, as they came from G HUB on a PC with an A50 ────────────
 
@@ -342,7 +345,10 @@ check("the app's key grid gets the frame: a file named like a widget frame",
       and ctx.dp._page_images.get(0, {}).get("2") == frame, frame)
 try:
     from core.devices.displaypad import images as dpi
-    check("the app takes it for a frame, not an icon", dpi.widget_frame_of(frame) == (0, 2), frame)
+    # the folder is this test's own, so only the name is asked (the app also checks the folder)
+    m = dpi._DRAWN_NAME.match(os.path.basename(frame))
+    check("the app takes the name for a frame, not an icon",
+          m is not None and m.group(1) not in dpi.ICON_KINDS and (m.group(2), m.group(3)) == ("0", "2"), frame)
 except ImportError:
     print("skip  the app's frame check (BASECAMP_APP not set)")
 p.redraw()
@@ -350,6 +356,18 @@ check("an unchanged state is not pushed again", len(ctx.pushed) == 1 and len(ctx
 p.state.handle(battery_msg("dev00000000", 54, path="/battery/state/changed"))
 p.redraw()
 check("a change is pushed", len(ctx.pushed) == 2 and len(ctx.vpushed) == 2)
+LB.TICK_S = 0.05
+p.state.handle(devices_msg(A50, dict(MOUSE, capabilities={"hasBatteryStatus": True})))
+p.state.handle(battery_msg("dev00000001", 33))
+p.stop()
+p.start()
+n = len(ctx.pushed)
+ctx.actions[2] = {"type": "logi_battery", "action": json.dumps({"v": 1, "device": "g502"})}
+t0 = time.time()
+while time.time() - t0 < 2 and not any(i == 2 for i, _ in ctx.pushed[n:]):
+    time.sleep(0.02)
+check("a key switched to another device gets its picture by itself",
+      any(i == 2 for i, _ in ctx.pushed[n:]), [i for i, _ in ctx.pushed[n:]])
 check("a stored choice is read from the form's value",
       LB.chosen_model(json.dumps({"v": 1, "device": "a50"})) == "a50" and LB.chosen_model("") == ""
       and LB.chosen_model("junk{") == "")

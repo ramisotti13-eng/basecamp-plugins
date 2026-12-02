@@ -18,6 +18,7 @@ import threading
 from PIL import Image, ImageDraw, ImageFont
 
 TYPE_ID = "nvidia_app"
+TICK_S = 2.0
 REG_PATH = r"Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS"
 
 #: function id -> (registry name, short text on the key, Tabler icon)
@@ -285,6 +286,7 @@ class Plugin:
         self._lock = threading.Lock()
         self._dp = {}
         self._vp = {}
+        self._stop = threading.Event()
         ctx.register_translations(STRINGS)
         if getattr(ctx, "api_forms", 0) >= 1:
             ctx.register_action_type(TYPE_ID, ctx.T("nv_type"), self._press, form=self._form)
@@ -324,10 +326,23 @@ class Plugin:
         with self._lock:
             self._dp.clear()
             self._vp.clear()
+        self._stop.set()
+        stop = threading.Event()
+        self._stop = stop
         self.redraw()
+        threading.Thread(target=self._tick, args=(stop,), name="nvidia-app", daemon=True).start()
 
     def stop(self):
-        pass
+        self._stop.set()
+
+    def _tick(self, stop):
+        """A key edited on the page that is on (another function, another
+        device) gets its new picture within 2 s; unchanged keys are not sent."""
+        while not stop.wait(TICK_S):
+            try:
+                self.redraw()
+            except Exception as e:
+                print("[%s] redraw: %s" % (TYPE_ID, e), flush=True)
 
     def _picture(self, value):
         fn = chosen_function(value)

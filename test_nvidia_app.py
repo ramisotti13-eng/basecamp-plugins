@@ -31,6 +31,9 @@ spec = importlib.util.spec_from_file_location("plugin_nvidia_app", os.path.join(
 NV = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = NV
 spec.loader.exec_module(NV)
+# frames go to a folder of this test, never the application's own
+FRAMES = tempfile.mkdtemp(prefix="basecamp-frames-")
+NV._frame_dir = lambda: FRAMES
 
 
 def dword(n):
@@ -175,6 +178,22 @@ check("the app's key grid gets the frames",
       and os.path.isfile(ctx.dp._images["0"]))
 p.redraw()
 check("an unchanged picture is not pushed again", len(ctx.pushed) == 2 and len(ctx.vpushed) == 1)
+NV.TICK_S = 0.05
+p.start()
+n = len(ctx.pushed)
+ctx.actions[0] = {"type": "nvidia_app", "action": '{"v":1,"fn":"mic"}'}
+import time as _t
+t0 = _t.time()
+while _t.time() - t0 < 2 and len(ctx.pushed) == n:
+    _t.sleep(0.02)
+_t.sleep(0.2)
+check("a key edited to another function gets its new picture by itself",
+      [i for i, _ in ctx.pushed[n:]] == [0], ctx.pushed[n:])
+p.stop()
+n = len(ctx.pushed)
+ctx.actions[0] = {"type": "nvidia_app", "action": '{"v":1,"fn":"photo"}'}
+_t.sleep(0.3)
+check("after stop nothing is drawn any more", len(ctx.pushed) == n)
 a = NV.render_key("record", [0x12, 0x78], ctx.T)
 b = NV.render_key("record", None, ctx.T)
 check("the picture: 102 x 102, a missing shortcut looks different", a.size == (102, 102) and a.tobytes() != b.tobytes())
