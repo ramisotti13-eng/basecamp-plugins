@@ -500,6 +500,36 @@ def test_form_offline_and_unpaired():
     bridge.down = False
 
 
+def test_form_right_after_start():
+    # Paired, the bridge not asked yet (no key of the page polls it): the
+    # form shows the saved list without "not reachable", and asks in the
+    # background. The first open after a start used to warn about a bridge
+    # that answered a second later.
+    ctx, bridge, p = make()
+    p._fetch()
+    p._save_snapshot(force=True)
+    ctx2 = Ctx()
+    ctx2.cfg["hue_control"] = dict(ctx.cfg["hue_control"])
+    q = Plugin(ctx2)
+    q._fetching = True          # the background fetch is on its way, not done
+    spec = q._value_form()
+    check("first form after a start: no stale warning", spec["notice"] == "" and spec["tone"] == ""
+          and len(spec["fields"][0]["options"]) > 1, spec["notice"])
+
+
+def test_tile_names_fit():
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", (102, 102))
+    d = ImageDraw.Draw(img)
+    f = ImageFont.load_default()
+    one = hue._fit_lines(d, "Relax", f)
+    check("a short name stays whole", one == ["Relax"])
+    two = hue._fit_lines(d, "Energie tanken am Abend in der Kueche", f, max_lines=2)
+    check("a long name: two lines, the last ends in an ellipsis", len(two) == 2 and two[-1].endswith("\u2026")
+          and all(d.textlength(x, font=f) <= 94 for x in two), two)
+    check("an empty name gives one empty line", hue._fit_lines(d, "", f) == [""])
+
+
 def test_form_makes_no_synchronous_call():
     ctx, bridge, p = make()
     p._last_fetch_ts = 0

@@ -40,6 +40,27 @@ def _hue(method, bridge_ip, api_key, path, data=None):
         return None
 
 
+def _fit_lines(draw, text, font, width=94, max_lines=1):
+    """`text` broken at spaces into at most `max_lines` lines that each fit
+    `width` pixels; the last one ends in an ellipsis when the rest does not
+    fit. Measured in pixels: a count of letters cut "Energie tanken" to
+    "Energie tan..." on a key with room for both words on two lines."""
+    words, lines = str(text).split(), []
+    while words and len(lines) < max_lines:
+        line = words.pop(0)
+        while words and draw.textlength(line + " " + words[0], font=font) <= width:
+            line += " " + words.pop(0)
+        lines.append(line)
+    if not lines:
+        return [""]
+    last = lines[-1]
+    if words or draw.textlength(last, font=font) > width:
+        while last and draw.textlength(last + "\u2026", font=font) > width:
+            last = last[:-1]
+        lines[-1] = last.rstrip() + "\u2026"
+    return lines
+
+
 def _hue_error(result):
     """What the bridge refused with, as text, or None if it did not refuse.
 
@@ -876,7 +897,10 @@ class Plugin:
         notice, tone = "", ""
         if not paired:
             notice = T("hue_notice_unpaired")
-        elif cat["stale"]:
+        elif cat["stale"] and self._last_fetch_ts:
+            # Only once the bridge was asked: right after the start nobody has
+            # asked yet, and the form said "not reachable" for a bridge that
+            # answered a second later.
             notice, tone = T("hue_notice_stale"), "warn"
         return {"v": 1, "fields": [
             {"id": "target", "kind": "select", "label": T("hue_f_target"), "required": True,
@@ -1397,8 +1421,7 @@ class Plugin:
         st = "ON" if is_on else "OFF"
         tw = draw.textlength(st, font=fsm)
         draw.text(((102 - tw) / 2, 64), st, fill=(34, 197, 94) if is_on else (90, 90, 136), font=fsm)
-        if len(name) > 12:
-            name = name[:11] + "\u2026"
+        name = _fit_lines(draw, name, fxs)[0]
         tw = draw.textlength(name, font=fxs)
         draw.text(((102 - tw) / 2, 82), name, fill=(200, 200, 220), font=fxs)
         return img
@@ -1418,16 +1441,17 @@ class Plugin:
         except Exception:
             from PIL import ImageFont
             fsm = fxs = ImageFont.load_default()
-        if len(name) > 12:
-            name = name[:11] + "\u2026"
-        tw = draw.textlength(name, font=fsm)
-        draw.text(((102 - tw) / 2, 40), name, fill=(200, 200, 220), font=fsm)
+        lines = _fit_lines(draw, name, fsm, max_lines=2)
+        y = 40 if len(lines) == 1 else 32
+        for line in lines:
+            tw = draw.textlength(line, font=fsm)
+            draw.text(((102 - tw) / 2, y), line, fill=(200, 200, 220), font=fsm)
+            y += 15
         gname = self._groups.get(gid, {}).get("name", "")
         if gname:
-            if len(gname) > 14:
-                gname = gname[:13] + "\u2026"
+            gname = _fit_lines(draw, gname, fxs)[0]
             tw = draw.textlength(gname, font=fxs)
-            draw.text(((102 - tw) / 2, 60), gname, fill=(90, 90, 136), font=fxs)
+            draw.text(((102 - tw) / 2, max(60, y + 5)), gname, fill=(90, 90, 136), font=fxs)
         return img
 
     def _render_bri_btn(self, value):
@@ -1466,8 +1490,7 @@ class Plugin:
         tw = draw.textlength(pct_text, font=fsm)
         draw.text(((102 - tw) / 2, 54), pct_text, fill=bar_color, font=fsm)
         # Name
-        if len(name) > 12:
-            name = name[:11] + "\u2026"
+        name = _fit_lines(draw, name, fxs)[0]
         tw = draw.textlength(name, font=fxs)
         draw.text(((102 - tw) / 2, 78), name, fill=(200, 200, 220), font=fxs)
         return img
