@@ -5,6 +5,15 @@ headset such as the A50, a wireless mouse or keyboard.
 
 <img src="https://raw.githubusercontent.com/ramisotti13-eng/basecamp-plugins/main/logi_battery/preview.png" alt="Keys showing 100 % while charging, 90 % with 22 h left, 35 %, 12 %, off and G HUB?" width="660"/>
 
+## Tested with
+
+So far only with the **A50 headset**. Other Logitech devices that G HUB shows
+with a battery (wireless G mice, keyboards and headsets) should work the same
+way, since the plugin reads exactly what G HUB shows. Please tell us how yours
+does, working or not, in the [issues](https://github.com/ramisotti13-eng/basecamp-plugins/issues).
+Devices that run with Logi Options+ instead of G HUB (the MX series) are not
+seen.
+
 ## What you need
 
 - Windows with **Logitech G HUB** running. The plugin reads what G HUB knows
@@ -21,8 +30,8 @@ headset such as the A50, a wireless mouse or keyboard.
 The key shows a battery filled to the level, the percent and the device's
 name, and while the device runs on battery the time left that G HUB estimates
 ("A50 · 22 h", "4.5 h", "40 min"): green from 50 %, yellow from 20 %, red
-below, a lightning bolt while it charges. It updates by itself when G HUB reports a change and asks again every
-minute. A press asks at once.
+below, a yellow lightning bolt while it charges. It updates by itself when G
+HUB reports a change and asks again every minute. A press asks at once.
 
 | The key says | Meaning |
 |---|---|

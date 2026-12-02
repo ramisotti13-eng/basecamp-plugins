@@ -393,12 +393,14 @@ STRINGS = {
            "lb_missing": "?",
            "lb_notice_nohub": "Needs Logitech G HUB running on this PC. The list shows the devices G HUB reported last.",
            "lb_notice_linux": "Works on Windows with Logitech G HUB only.",
-           "lb_notice_asking": "Asking G HUB for its devices: press \"Reload list\" in a moment."},
+           "lb_notice_asking": "Asking G HUB for its devices: press \"Reload list\" in a moment.",
+           "lb_notice_tested": "Tested with the A50 headset so far. Other Logitech devices should work the same way: tell us how yours does at github.com/ramisotti13-eng/basecamp-plugins/issues."},
     "de": {"lb_dec": ",", "lb_type": "Logitech-Akku", "lb_device": "Gerät", "lb_off": "aus", "lb_nohub": "G HUB?",
            "lb_missing": "?",
            "lb_notice_nohub": "Braucht das laufende Logitech G HUB auf diesem PC. Die Liste zeigt die Geräte, die G HUB zuletzt gemeldet hat.",
            "lb_notice_linux": "Funktioniert nur unter Windows mit Logitech G HUB.",
-           "lb_notice_asking": "Frage G HUB nach seinen Geräten: gleich auf \"Liste neu laden\" drücken."},
+           "lb_notice_asking": "Frage G HUB nach seinen Geräten: gleich auf \"Liste neu laden\" drücken.",
+           "lb_notice_tested": "Bisher nur mit dem A50-Headset getestet. Andere Logitech-Geräte sollten genauso gehen: sag gern, wie es mit deinem klappt, unter github.com/ramisotti13-eng/basecamp-plugins/issues."},
 }
 
 
@@ -448,6 +450,8 @@ class Plugin:
                 notice, tone = T("lb_notice_nohub"), "warn"
         elif not self.state.connected:
             notice, tone = T("lb_notice_nohub"), "warn"
+        # what this plugin was tried with, after anything more urgent
+        notice = (notice + " " if notice else "") + T("lb_notice_tested")
         field = {"id": "device", "kind": "select", "label": T("lb_device"),
                  "options": [{"value": d["model"], "label": d["long"]} for d in devs]}
         if devs:

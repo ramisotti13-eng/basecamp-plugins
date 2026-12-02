@@ -314,7 +314,9 @@ form = kw["form"]()
 opts = form["fields"][0]["options"]
 check("form: the battery devices, the model as value, the long name as label",
       opts == [{"value": "a50", "label": "A50 Gaming Headset"}] and form["fields"][0].get("default") == "a50"
-      and not form["notice"], form)
+      and form["notice"].startswith("Tested with the A50") and form["tone"] == "", form)
+check("the form asks for feedback on other devices, with where",
+      "basecamp-plugins/issues" in form["notice"] and "other" in form["notice"].lower())
 check("the list is kept in the config", CONFIG.get("logi_battery") == {"devices": [
     {"model": "a50", "name": "A50", "long": "A50 Gaming Headset"}]}, CONFIG)
 again = Ctx()
@@ -325,7 +327,9 @@ check("after a restart the form lists the kept devices at once",
       and "Reload list" not in f2["notice"], f2)
 lin = Ctx()
 pl = LB.Plugin(lin, client_class=FakeClient, windows=False)
-check("form on Linux: says Windows with G HUB only", "Windows" in lin.types["logi_battery"][2]["form"]()["notice"])
+lin_notice = lin.types["logi_battery"][2]["form"]()["notice"]
+check("form on Linux: says Windows with G HUB only, then the tested note",
+      lin_notice.startswith("Works on Windows") and "Tested with the A50" in lin_notice, lin_notice)
 
 p.start()
 check("start starts the client", p.client.started)

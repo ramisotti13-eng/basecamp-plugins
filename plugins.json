@@ -51,7 +51,7 @@
     {
       "id": "logi_battery",
       "name": "Logitech Battery",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "The battery of a Logitech headset, mouse or keyboard on a key, from Logitech G HUB (Windows)",
       "author": "BaseCamp Linux",
       "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/logi_battery"
