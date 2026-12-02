@@ -51,10 +51,18 @@
     {
       "id": "logi_battery",
       "name": "Logitech Battery",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "description": "The battery of a Logitech headset, mouse or keyboard on a key, from Logitech G HUB (Windows)",
       "author": "BaseCamp Linux",
       "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/logi_battery"
+    },
+    {
+      "id": "nvidia_app",
+      "name": "NVIDIA App",
+      "version": "1.0.0",
+      "description": "The NVIDIA App's shortcuts as keys: Instant Replay, recording, screenshot, photo mode, filters, overlays, microphone (Windows)",
+      "author": "BaseCamp Linux",
+      "url": "https://github.com/ramisotti13-eng/basecamp-plugins/tree/main/nvidia_app"
     }
   ]
 }

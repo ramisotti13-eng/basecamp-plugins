@@ -13,6 +13,7 @@ Optional plugins for [BaseCamp Linux](https://github.com/ramisotti13-eng/BaseCam
 | [Pipe Text](dp_pipe_text/) | Allows writing arbitrary text on a DisplayPad button by sending it to a pipe |
 | [Video](dp_video/) | Renders a video to a displaypad key |
 | [Logitech Battery](logi_battery/) | The battery of a Logitech headset, mouse or keyboard on a key, from Logitech G HUB (Windows) |
+| [NVIDIA App](nvidia_app/) | The NVIDIA App's shortcuts as keys: Instant Replay, recording, screenshot, overlays, microphone (Windows) |
 
 ## Installation
 
