@@ -1,0 +1,16 @@
+{
+  "id": "logi_battery",
+  "name": "Logitech Battery",
+  "version": "1.0.0",
+  "author": "BaseCamp Linux",
+  "description": "The battery of a Logitech headset, mouse or keyboard on a key, from Logitech G HUB (Windows)",
+  "help": "Needs Logitech G HUB running on this PC (Windows). Pick the action 'Logitech battery' for a key on the DisplayPad or a virtual pad and choose the device from the list G HUB reports (only devices with a battery are listed). The key shows a battery filled to the level, the percent and the device's name: green from 50 %, yellow from 20 %, red below, and a lightning bolt while it charges. It updates by itself when G HUB reports a change, and asks again every minute; a press asks at once. 'off' means G HUB knows the device but it is switched off or out of reach, 'G HUB?' that G HUB is not running, '?' that G HUB no longer lists the chosen device. The plugin only reads from G HUB, on this PC; it changes nothing and nothing goes online. Not on Linux: G HUB does not exist there.",
+  "type": [
+    "service",
+    "action"
+  ],
+  "entry": "__init__",
+  "requires": [
+    "websocket"
+  ]
+}
