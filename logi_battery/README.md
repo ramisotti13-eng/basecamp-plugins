@@ -3,7 +3,7 @@
 The battery of a Logitech device on a key, as Logitech G HUB reports it: a
 headset such as the A50, a wireless mouse or keyboard.
 
-<img src="https://raw.githubusercontent.com/ramisotti13-eng/basecamp-plugins/main/logi_battery/preview.png" alt="Keys showing 100 % while charging, 72 %, 35 %, 12 %, off and G HUB?" width="660"/>
+<img src="https://raw.githubusercontent.com/ramisotti13-eng/basecamp-plugins/main/logi_battery/preview.png" alt="Keys showing 100 % while charging, 90 % with 22 h left, 35 %, 12 %, off and G HUB?" width="660"/>
 
 ## What you need
 
@@ -19,8 +19,9 @@ headset such as the A50, a wireless mouse or keyboard.
    a battery that G HUB reports; with one device it is already chosen.
 
 The key shows a battery filled to the level, the percent and the device's
-name: green from 50 %, yellow from 20 %, red below, a lightning bolt while it
-charges. It updates by itself when G HUB reports a change and asks again every
+name, and while the device runs on battery the time left that G HUB estimates
+("A50 · 22 h", "4.5 h", "40 min"): green from 50 %, yellow from 20 %, red
+below, a lightning bolt while it charges. It updates by itself when G HUB reports a change and asks again every
 minute. A press asks at once.
 
 | The key says | Meaning |

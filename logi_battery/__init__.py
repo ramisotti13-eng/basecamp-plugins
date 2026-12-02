@@ -123,13 +123,19 @@ class GHubState:
                         pct = max(0, min(100, int(payload.get("percentage"))))
                     except (TypeError, ValueError):
                         return []
-                    self._battery[dev] = (pct, bool(payload.get("charging")))
+                    try:
+                        hours = float(payload.get("mileage"))
+                        hours = hours if 0 <= hours < 1000 else None
+                    except (TypeError, ValueError):
+                        hours = None
+                    self._battery[dev] = (pct, bool(payload.get("charging")), hours)
             return []
         return []
 
     def status(self, model):
         """What a key for `model` shows: {"kind": "ok", "pct", "charging",
-        "name"} or {"kind": "off" | "missing" | "nohub", "name"}."""
+        "hours", "name"} or {"kind": "off" | "missing" | "nohub", "name"}.
+        "hours" is G HUB's estimate of the time left ("mileage"), or None."""
         with self._lock:
             if not self.connected or not self.listed:
                 return {"kind": "nohub", "name": ""}
@@ -143,7 +149,7 @@ class GHubState:
             bat = self._battery.get(dev["id"])
             if not dev["active"] or bat is None:
                 return {"kind": "off", "name": dev["name"]}
-            return {"kind": "ok", "pct": bat[0], "charging": bat[1], "name": dev["name"]}
+            return {"kind": "ok", "pct": bat[0], "charging": bat[1], "hours": bat[2], "name": dev["name"]}
 
 
 # ── the connection ──────────────────────────────────────────────────────────
@@ -314,6 +320,17 @@ def _centered(draw, y, text, size, fill):
     draw.text(((102 - draw.textlength(text, font=font)) / 2, y), text, fill=fill, font=font)
 
 
+def hours_text(hours, T):
+    """The time left as the key says it: "22 h", "4,5 h" / "4.5 h", "40 min"."""
+    if hours is None:
+        return ""
+    if hours < 1:
+        return "%d min" % max(1, int(round(hours * 60)))
+    if hours < 10:
+        return ("%.1f h" % hours).replace(".", T("lb_dec") or ".")
+    return "%d h" % int(round(hours))
+
+
 def render_key(status, T):
     """The key's picture (102 x 102) for a status of GHubState.status()."""
     img = Image.new("RGB", (102, 102), BG)
@@ -336,20 +353,47 @@ def render_key(status, T):
     else:
         text = {"off": T("lb_off"), "missing": T("lb_missing")}.get(kind, T("lb_nohub"))
         _centered(d, 52, text, 20, GREY)
-    if status.get("name"):
-        _centered(d, 80, status["name"], 14, WHITE if ok else GREY)
+    line = status.get("name") or ""
+    if ok and not status.get("charging"):
+        left = hours_text(status.get("hours"), T)
+        if left:
+            line = "%s · %s" % (line, left) if line else left
+    if line:
+        _centered(d, 80, line, 14, WHITE if ok else GREY)
     return img
+
+
+# ── the frame file, for the app's own key preview ───────────────────────────
+
+def _frame_dir():
+    """Where widget frames go (memory where the system has it). The app
+    shows a key's frame in its key grid when the file is there and named
+    dp_<plugin>_p<page>_k<key>.png; it never stores it as the key's icon."""
+    try:
+        from shared.config import FRAME_DIR
+        return FRAME_DIR
+    except ImportError:
+        from shared.config import CONFIG_DIR
+        return CONFIG_DIR
+
+
+def _save_frame(img, path):
+    """Written beside the target and moved into place: the app may read it
+    while it is written."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    img.save(tmp, "PNG")
+    os.replace(tmp, path)
 
 
 # ── the plugin ──────────────────────────────────────────────────────────────
 
 STRINGS = {
-    "en": {"lb_type": "Logitech battery", "lb_device": "Device", "lb_off": "off", "lb_nohub": "G HUB?",
+    "en": {"lb_dec": ".", "lb_type": "Logitech battery", "lb_device": "Device", "lb_off": "off", "lb_nohub": "G HUB?",
            "lb_missing": "?",
            "lb_notice_nohub": "Needs Logitech G HUB running on this PC. The list shows the devices G HUB reported last.",
            "lb_notice_linux": "Works on Windows with Logitech G HUB only.",
            "lb_notice_asking": "Asking G HUB for its devices: press \"Reload list\" in a moment."},
-    "de": {"lb_type": "Logitech-Akku", "lb_device": "Gerät", "lb_off": "aus", "lb_nohub": "G HUB?",
+    "de": {"lb_dec": ",", "lb_type": "Logitech-Akku", "lb_device": "Gerät", "lb_off": "aus", "lb_nohub": "G HUB?",
            "lb_missing": "?",
            "lb_notice_nohub": "Braucht das laufende Logitech G HUB auf diesem PC. Die Liste zeigt die Geräte, die G HUB zuletzt gemeldet hat.",
            "lb_notice_linux": "Funktioniert nur unter Windows mit Logitech G HUB.",
@@ -462,6 +506,20 @@ class Plugin:
         if client is not None:
             client.stop()
 
+    def _show_in_app(self, page, i, img):
+        """The frame as a file the app's key grid shows (as Hue and System
+        Monitor do); a failure only costs the preview, never the pad."""
+        try:
+            path = os.path.join(_frame_dir(), "dp_logi_battery_p%d_k%d.png" % (page, i))
+            _save_frame(img, path)
+            dp = self.ctx.get_displaypad()
+            if dp is not None:
+                dp._images[str(i)] = path
+                if hasattr(dp, "_page_images"):
+                    dp._page_images.setdefault(page, {})[str(i)] = path
+        except Exception as e:
+            print("[logi_battery] preview: %s" % e, flush=True)
+
     def redraw(self):
         """Push the keys whose picture changed (all of them once a minute)."""
         with self._lock:
@@ -471,7 +529,11 @@ class Plugin:
                 self._pushed_at = time.monotonic()
             T = self.ctx.T
             try:
-                actions = self.ctx.get_displaypad_actions() or []
+                page = int(self.ctx.get_displaypad_current_page())
+            except Exception:
+                page = 0
+            try:
+                actions = self.ctx.get_displaypad_actions(page) or []
             except Exception:
                 actions = []
             for i, act in enumerate(actions):
@@ -483,6 +545,7 @@ class Plugin:
                 if self._dp.get(i) == h:
                     continue
                 self._dp[i] = h
+                self._show_in_app(page, i, img)
                 try:
                     self.ctx.push_displaypad_image(i, img)
                 except Exception as e:

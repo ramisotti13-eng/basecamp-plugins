@@ -80,8 +80,8 @@ check("device list: the battery of each is asked",
 check("no battery answer yet: off", st.status("a50")["kind"] == "off", st.status("a50"))
 st.handle(battery_msg("dev00000000", 72))
 s = st.status("a50")
-check("battery answer: 72 %, not charging, the short name",
-      s == {"kind": "ok", "pct": 72, "charging": False, "name": "A50"}, s)
+check("battery answer: 72 %, not charging, 17 h left, the short name",
+      s == {"kind": "ok", "pct": 72, "charging": False, "hours": 17.0, "name": "A50"}, s)
 check("an empty choice is the first device", st.status("")["pct"] == 72)
 st.handle(battery_msg("dev00000000", 71, True, path="/battery/state/changed"))
 check("a change event updates it", st.status("a50")["pct"] == 71 and st.status("a50")["charging"] is True)
@@ -105,7 +105,16 @@ check("connection lost: nohub", st.status("a50")["kind"] == "nohub")
 
 # ── drawing ──────────────────────────────────────────────────────────────────
 
-T = {"lb_off": "off", "lb_nohub": "G HUB?", "lb_missing": "?"}.get
+T = {"lb_off": "off", "lb_nohub": "G HUB?", "lb_missing": "?", "lb_dec": ","}.get
+check("time left: whole hours from 10, one decimal below, minutes under an hour",
+      LB.hours_text(21.6, T) == "22 h" and LB.hours_text(4.54, T) == "4,5 h" and LB.hours_text(0.66, T) == "40 min"
+      and LB.hours_text(None, T) == "", [LB.hours_text(x, T) for x in (21.6, 4.54, 0.66)])
+with_left = LB.render_key({"kind": "ok", "pct": 72, "charging": False, "hours": 17.0, "name": "A50"}, T)
+no_left = LB.render_key({"kind": "ok", "pct": 72, "charging": False, "hours": None, "name": "A50"}, T)
+check("the time left is drawn while it runs on battery", with_left.tobytes() != no_left.tobytes())
+check("while charging no time left is drawn",
+      LB.render_key({"kind": "ok", "pct": 72, "charging": True, "hours": 17.0, "name": "A50"}, T).tobytes()
+      == LB.render_key({"kind": "ok", "pct": 72, "charging": True, "hours": None, "name": "A50"}, T).tobytes())
 check("colours: red below 20, yellow below 50, green from 50",
       LB.colour_for(19) == LB.RED and LB.colour_for(20) == LB.YELLOW and LB.colour_for(49) == LB.YELLOW
       and LB.colour_for(50) == LB.GREEN and LB.colour_for(100) == LB.GREEN)
@@ -250,6 +259,8 @@ class Ctx:
         self.actions = list(self.actions)
         self.actions[2] = {"type": "logi_battery", "action": ""}
         self.vkeys = [{"pad": "p1", "page": 0, "key": 4, "action": ""}]
+        self.dp = type("DP", (), {})()
+        self.dp._images, self.dp._page_images = {}, {}
 
     def load_plugin_config(self, pid):
         return dict(CONFIG.get(pid, {}))
@@ -271,6 +282,9 @@ class Ctx:
 
     def get_displaypad_current_page(self):
         return 0
+
+    def get_displaypad(self):
+        return self.dp
 
     def push_displaypad_image(self, i, img):
         self.pushed.append((i, img.tobytes()))
@@ -318,6 +332,15 @@ check("start starts the client", p.client.started)
 p.redraw()
 check("the key on K3 is drawn once", [i for i, _ in ctx.pushed] == [2], [i for i, _ in ctx.pushed])
 check("and the virtual pad key", ctx.vpushed == [("p1", 4)], ctx.vpushed)
+frame = ctx.dp._images.get("2", "")
+check("the app's key grid gets the frame: a file named like a widget frame",
+      os.path.basename(frame) == "dp_logi_battery_p0_k2.png" and os.path.isfile(frame)
+      and ctx.dp._page_images.get(0, {}).get("2") == frame, frame)
+try:
+    from core.devices.displaypad import images as dpi
+    check("the app takes it for a frame, not an icon", dpi.widget_frame_of(frame) == (0, 2), frame)
+except ImportError:
+    print("skip  the app's frame check (BASECAMP_APP not set)")
 p.redraw()
 check("an unchanged state is not pushed again", len(ctx.pushed) == 1 and len(ctx.vpushed) == 1)
 p.state.handle(battery_msg("dev00000000", 54, path="/battery/state/changed"))
