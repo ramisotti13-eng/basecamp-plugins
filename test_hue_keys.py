@@ -37,6 +37,9 @@ spec = importlib.util.spec_from_file_location("plugin_hue_keys", os.path.join(HE
 hue = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = hue
 spec.loader.exec_module(hue)
+# frames go to a folder of this test, never the application's own
+FRAMES = tempfile.mkdtemp(prefix="basecamp-frames-")
+hue._frame_dir = lambda: FRAMES
 Plugin = hue.Plugin
 
 NEW_API = object()

@@ -1,5 +1,6 @@
 """Philips Hue -- control Hue lights from DisplayPad buttons."""
 import json
+import os
 import re
 import threading
 import time
@@ -38,6 +39,36 @@ def _hue(method, bridge_ip, api_key, path, data=None):
             return json.loads(resp.read())
     except Exception:
         return None
+
+
+# The key fonts: Noto or DejaVu on Linux, Segoe UI or Arial on Windows. Pillow's
+# own small bitmap font only when none is there (it was the only one on
+# Windows, where the Linux paths do not exist).
+_FONT_FILES = {
+    True: ("/usr/share/fonts/google-noto/NotoSans-Bold.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+           "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+           r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf"),
+    False: ("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"),
+}
+_font_cache = {}
+
+
+def _key_font(bold, size):
+    from PIL import ImageFont
+    key = (bool(bold), size)
+    if key not in _font_cache:
+        font = None
+        for path in _FONT_FILES[bool(bold)]:
+            if os.path.isfile(path):
+                try:
+                    font = ImageFont.truetype(path, size)
+                    break
+                except OSError:
+                    pass
+        _font_cache[key] = font or ImageFont.load_default()
+    return _font_cache[key]
 
 
 def _fit_lines(draw, text, font, width=94, max_lines=1):
@@ -1419,13 +1450,8 @@ class Plugin:
         draw = ImageDraw.Draw(img)
         draw.ellipse([31, 18, 71, 58], fill=rgb if (is_on or tint is not None) else (40, 40, 40),
                       outline=(80, 80, 80) if not is_on else None)
-        try:
-            from PIL import ImageFont
-            fsm = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Bold.ttf", 11)
-            fxs = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", 9)
-        except Exception:
-            from PIL import ImageFont
-            fsm = fxs = ImageFont.load_default()
+        fsm = _key_font(True, 11)
+        fxs = _key_font(False, 9)
         st = "ON" if is_on else "OFF"
         tw = draw.textlength(st, font=fsm)
         draw.text(((102 - tw) / 2, 64), st, fill=(34, 197, 94) if is_on else (90, 90, 136), font=fsm)
@@ -1442,13 +1468,8 @@ class Plugin:
         name = self._scenes.get(sid, {}).get("name", "Scene")
         img = Image.new("RGB", (102, 102), (16, 16, 36))
         draw = ImageDraw.Draw(img)
-        try:
-            from PIL import ImageFont
-            fsm = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Bold.ttf", 11)
-            fxs = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", 9)
-        except Exception:
-            from PIL import ImageFont
-            fsm = fxs = ImageFont.load_default()
+        fsm = _key_font(True, 11)
+        fxs = _key_font(False, 9)
         lines = _fit_lines(draw, name, fsm, max_lines=2)
         y = 40 if len(lines) == 1 else 32
         for line in lines:
@@ -1486,13 +1507,8 @@ class Plugin:
         draw.rounded_rectangle([11, 28, 91, 48], radius=4, fill=(30, 30, 50))
         if bar_w > 0:
             draw.rounded_rectangle([11, 28, 11 + bar_w, 48], radius=4, fill=bar_color)
-        try:
-            from PIL import ImageFont
-            fsm = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Bold.ttf", 14)
-            fxs = ImageFont.truetype("/usr/share/fonts/google-noto/NotoSans-Regular.ttf", 9)
-        except Exception:
-            from PIL import ImageFont
-            fsm = fxs = ImageFont.load_default()
+        fsm = _key_font(True, 14)
+        fxs = _key_font(False, 9)
         # Percentage text
         pct_text = f"{pct}%"
         tw = draw.textlength(pct_text, font=fsm)
